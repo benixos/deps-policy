@@ -1,0 +1,96 @@
+# DEP-4: dated skip list for TRANSITIVE semver-incompatible duplicates, per shipping lock (root).
+#
+# Direct crates are single-version per lock and cannot be skipped (the checker reports `duplicate-direct`).
+# An expired entry fails the check. Each entry names the version to tolerate; the other version stays the one we keep.
+#
+# Expiry dates: syn and getrandom are exempt "until upstream converges" (R25); the dates below are REVIEW dates
+# proposed by the seeding pass (2026-12-17), not rulings. Confirm or change them in review.
+schema = 1
+
+# benixos/benixos 6bdc36d
+
+[[skip]]
+root = "benixos"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges (proc-macro stacks still on syn 2)"
+expires = 2027-06-30
+
+[[skip]]
+root = "benixos"
+name = "base64"
+version = "0.22.1"
+reason = "transitive, venue-node only, beside 0.23.1 everywhere else"
+expires = 2027-03-31
+
+# slash-builder/identity-kit 351ecd2 (most go with oauth2/reqwest at the 0.2 row 26 split and 0.3.0)
+
+[[skip]]
+root = "identity-kit"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges"
+expires = 2027-06-30
+
+[[skip]]
+root = "identity-kit"
+name = "getrandom"
+version = "0.2.17"
+reason = "R25: getrandom exempt until upstream converges"
+expires = 2027-06-30
+
+[[skip]]
+root = "identity-kit"
+name = "base64"
+version = "0.13.1"
+reason = "transitive via oauth2 4; leaves with the 0.2 row 26 split"
+expires = 2027-03-31
+
+[[skip]]
+root = "identity-kit"
+name = "base64"
+version = "0.22.1"
+reason = "transitive, beside 0.23.1"
+expires = 2027-03-31
+
+[[skip]]
+root = "identity-kit"
+name = "http"
+version = "0.2.12"
+reason = "transitive via oauth2 4; leaves with the 0.2 row 26 split"
+expires = 2027-03-31
+
+[[skip]]
+root = "identity-kit"
+name = "thiserror-impl"
+version = "1.0.69"
+reason = "transitive via oauth2 4; leaves with the 0.2 row 26 split"
+expires = 2027-03-31
+
+[[skip]]
+root = "identity-kit"
+name = "digest"
+version = "0.10.7"
+reason = "RustCrypto 0.10 family under the direct sha2 0.10, beside ed25519-dalek 3's 0.11 family"
+expires = 2027-03-31
+
+[[skip]]
+root = "identity-kit"
+name = "block-buffer"
+version = "0.10.4"
+reason = "RustCrypto 0.10 family (see digest)"
+expires = 2027-03-31
+
+[[skip]]
+root = "identity-kit"
+name = "crypto-common"
+version = "0.1.7"
+reason = "RustCrypto 0.10 family (see digest)"
+expires = 2027-03-31
+
+[[skip]]
+root = "identity-kit"
+name = "cpufeatures"
+version = "0.2.17"
+reason = "RustCrypto 0.10 family (see digest)"
+expires = 2027-03-31
