@@ -540,6 +540,208 @@ class GateProof(unittest.TestCase):
         self.add_dep("not-vendored")  # no lock update possible: cargo tree --locked --offline fails
         self.assertFailsClosed("cargo-tree-failed")
 
+    # Cross-review of e4230ad, blocking finding 1: symlinks must not hide anything from the static scan.
+    def test_19_symlinked_cargo_dir_with_config_fails(self) -> None:
+        outside = self.fx.base / "elsewhere" / ".cargo"
+        write(
+            outside / "config.toml",
+            """
+            [source.crates-io]
+            replace-with = "mirror"
+
+            [source.mirror]
+            registry = "sparse+https://mirror.example.invalid/index/"
+            """,
+        )
+        (self.fx.repo / ".cargo").symlink_to(outside, target_is_directory=True)
+        self.assertFailsClosed("symlink", ".cargo")
+        # Nested in a member, too.
+        (self.fx.repo / ".cargo").unlink()
+        (self.fx.repo / "crates" / "app" / ".cargo").symlink_to(outside, target_is_directory=True)
+        self.assertFailsClosed("symlink", "crates/app/.cargo")
+
+    def test_19b_symlinked_manifest_lock_or_config_fails(self) -> None:
+        # A symlinked Cargo.toml (even one that dangles) is its own finding.
+        write(self.fx.base / "elsewhere" / "Cargo.toml", '[package]\nname = "x"\nversion = "0.1.0"\n')
+        (self.fx.repo / "stray").mkdir()
+        (self.fx.repo / "stray" / "Cargo.toml").symlink_to(self.fx.base / "elsewhere" / "Cargo.toml")
+        (self.fx.repo / "dangling").mkdir()
+        (self.fx.repo / "dangling" / "Cargo.toml").symlink_to(self.fx.base / "does-not-exist.toml")
+        findings = self.assertFailsClosed("symlink", "stray/Cargo.toml")
+        self.assertTrue(any(f["code"] == "symlink" and "dangling/Cargo.toml" in f["message"] for f in findings))
+        # The root Cargo.lock as a symlink.
+        shutil.rmtree(self.fx.repo / "stray")
+        shutil.rmtree(self.fx.repo / "dangling")
+        lock = self.fx.repo / "Cargo.lock"
+        real = self.fx.base / "real.lock"
+        shutil.move(lock, real)
+        lock.symlink_to(real)
+        self.assertFailsClosed("symlink", "Cargo.lock")
+        lock.unlink()
+        shutil.move(real, lock)
+        # A real .cargo directory holding a symlinked config.toml.
+        write(self.fx.base / "elsewhere" / "config.toml", "[build]\n")
+        (self.fx.repo / ".cargo").mkdir()
+        (self.fx.repo / ".cargo" / "config.toml").symlink_to(self.fx.base / "elsewhere" / "config.toml")
+        self.assertFailsClosed("symlink", ".cargo/config.toml")
+
+    # Cross-review of e4230ad, blocking finding 3: `*` must not cross `/` in CODEOWNERS.
+    def test_20_codeowners_single_star_does_not_cover_nested_files(self) -> None:
+        write(self.fx.repo / ".github" / "CODEOWNERS", "/crates/* @fixture-owner\n")
+        self.assertFailsClosed("codeowners", "app")
+        # `**` does cross `/`, and so does a directory pattern.
+        for pat in ("/crates/**", "/crates/", "/crates/app/", "crates/app", "**/app/"):
+            write(self.fx.repo / ".github" / "CODEOWNERS", f"{pat} @fixture-owner\n")
+            rc, findings, out = self.fx.check("strict")
+            self.assertEqual(rc, deps_check.EXIT_OK, f"{pat}: {out}")
+
+    # Polish: a malformed Cargo.lock is a clean finding, not a traceback.
+    def test_21_malformed_lock_is_a_finding_not_a_traceback(self) -> None:
+        (self.fx.repo / "Cargo.lock").write_text("this is [not toml\n")
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("lock-unreadable", codes(findings), out)
+        (self.fx.repo / "Cargo.lock").write_text('version = 3\n\n[[package]]\nversion = "1.0.0"\n')
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("lock-unreadable", codes(findings), out)
+
+    def test_22_pkg_config_build_dependency_is_native(self) -> None:
+        policy = deps_check.load_policy(self.fx.policy)
+        for dep in ("pkg-config", "vcpkg", "cxx-build", "nasm-rs"):
+            self.assertIn(dep, deps_check.DEFAULT_NATIVE_BUILD_DEPS)
+        committed = deps_check.load_policy(REPO_ROOT / "policy")
+        for dep in ("cc", "cmake", "bindgen", "pkg-config", "vcpkg", "cxx-build", "nasm-rs"):
+            self.assertIn(dep, committed.native_detect_build_deps)
+        info = deps_check.CrateInfo("libfoo", "1.0.0", None, None, build_dep_names={"pkg-config"})
+        policy.native_detect_build_deps = list(deps_check.DEFAULT_NATIVE_BUILD_DEPS)
+        deps_check._detect_native(policy, info, None, False)
+        self.assertIn("build-dependency on pkg-config", info.native_reasons)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    cmd = ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *args]
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"})
+    if proc.returncode != 0:
+        raise AssertionError(f"git {args} failed: {proc.stderr}")
+    return proc.stdout.strip()
+
+
+BUDGETS = """
+schema = 1
+
+[[artifact]]
+id = "benix"
+root = "benixos"
+package = "benix"
+privileged = true
+baseline = 29
+ceiling = 29
+
+[[artifact]]
+id = "venue-ctl"
+root = "benixos"
+package = "venue-ctl"
+baseline = 45
+ceiling = 45
+"""
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is required for the ratchet tests")
+class Ratchet(unittest.TestCase):
+    """Cross-review of e4230ad, blocking finding 2: the budget ratchet cannot be bypassed."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-ratchet-")
+        self.top = Path(self._tmp.name)
+        _git(self.top, "init", "-q", "-b", "main")
+        (self.top / "README").write_text("no policy yet\n")
+        _git(self.top, "add", "README")
+        _git(self.top, "commit", "-q", "-m", "before policy")
+        self.pre = _git(self.top, "rev-parse", "HEAD")
+        shutil.copytree(REPO_ROOT / "policy", self.top / "policy")
+        self.budgets = self.top / "policy" / "budgets.toml"
+        self.budgets.write_text(BUDGETS.lstrip())
+        _git(self.top, "add", "policy")
+        _git(self.top, "commit", "-q", "-m", "policy")
+        self.base = _git(self.top, "rev-parse", "HEAD")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def ratchet(self, base: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(CHECKER), "--policy-dir", str(self.top / "policy"), "ratchet", "--base", base],
+            capture_output=True, text=True, cwd=self.top,
+        )
+
+    def edit(self, old: str, new: str) -> None:
+        text = self.budgets.read_text()
+        self.assertIn(old, text)
+        self.budgets.write_text(text.replace(old, new, 1))
+
+    def test_control_unchanged_and_lowered_pass(self) -> None:
+        self.assertEqual(self.ratchet(self.base).returncode, deps_check.EXIT_OK)
+        self.edit("baseline = 29\nceiling = 29", "baseline = 29\nceiling = 28")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+
+    def test_absent_at_valid_commit_passes(self) -> None:
+        proc = self.ratchet(self.pre)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        self.assertIn("does not exist there", proc.stdout)
+
+    def test_bad_base_ref_fails_closed(self) -> None:
+        for bad in ("no-such-ref", "0" * 40, "", "--all", f"{self.base}:policy/budgets.toml"):
+            proc = self.ratchet(bad)
+            self.assertNotEqual(proc.returncode, deps_check.EXIT_OK, f"{bad!r}: {proc.stdout}")
+            self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, f"{bad!r}: {proc.stdout + proc.stderr}")
+            self.assertNotIn("Traceback", proc.stderr)
+
+    def test_raised_ceiling_fails(self) -> None:
+        self.edit("baseline = 29\nceiling = 29", "baseline = 30\nceiling = 30")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("ceiling raised", proc.stdout)
+
+    def test_deleted_artifact_fails(self) -> None:
+        text = self.budgets.read_text()
+        self.budgets.write_text(text[: text.index('[[artifact]]\nid = "venue-ctl"')])
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("venue-ctl was removed", proc.stdout)
+
+    def test_renamed_artifact_fails_even_with_a_ruling(self) -> None:
+        self.edit('id = "venue-ctl"', 'id = "venue-ctl2"\nruled_by = "someone"')
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("venue-ctl was removed or renamed", proc.stdout)
+
+    def test_new_artifact_needs_a_ruling(self) -> None:
+        extra = '\n[[artifact]]\nid = "newbie"\nroot = "benixos"\npackage = "newbie"\nbaseline = 99\nceiling = 99\n'
+        self.budgets.write_text(self.budgets.read_text() + extra)
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("newbie is new", proc.stdout)
+        self.budgets.write_text(self.budgets.read_text().replace('id = "newbie"', 'id = "newbie"\nruled_by = "DJ 2026-12-17"'))
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+
+    def test_privileged_true_to_false_fails(self) -> None:
+        self.edit("privileged = true", "privileged = false")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("privileged changed true -> false", proc.stdout)
+        self.edit("privileged = false\n", "")  # dropping the key is the same as false
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+
+    def test_repointed_artifact_fails(self) -> None:
+        self.edit('package = "venue-ctl"', 'package = "tiny"')
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("that is a rename", proc.stdout)
+
 
 class Units(unittest.TestCase):
     def test_compat_class(self) -> None:
@@ -580,6 +782,47 @@ class Units(unittest.TestCase):
         self.assertFalse(cov([("/crates/", ["@a"])], "vendored/x"))
         self.assertFalse(cov([("*", ["@a"]), ("/vendored/", [])], "vendored/x"))
         self.assertTrue(cov([("*", ["@a"])], "."))
+
+    def test_codeowners_star_does_not_cross_slash(self) -> None:
+        owns, cov = deps_check.codeowners_owns, deps_check.codeowners_covers
+        rules = [("/crates/*", ["@a"])]
+        self.assertTrue(owns(rules, "crates/Cargo.toml"))
+        self.assertFalse(owns(rules, "crates/benix/src/lib.rs"))
+        self.assertFalse(cov(rules, "crates/benix"))
+        self.assertFalse(cov(rules, "crates/benix", ["crates/benix/src/lib.rs"]))
+        self.assertFalse(owns([("/crates/*/src", ["@a"])], "crates/benix/x/src/lib.rs"))
+        self.assertTrue(owns([("/crates/*/src", ["@a"])], "crates/benix/src/lib.rs"))
+        self.assertTrue(cov([("/crates/**", ["@a"])], "crates/benix"))
+        self.assertTrue(owns([("/crates/**/lib.rs", ["@a"])], "crates/benix/src/lib.rs"))
+        self.assertTrue(owns([("/crates/**/lib.rs", ["@a"])], "crates/lib.rs"))
+        self.assertTrue(cov([("**/benix", ["@a"])], "crates/benix"))
+        self.assertTrue(cov([("benix/", ["@a"])], "crates/benix"))
+        self.assertFalse(owns([("/benix/", ["@a"])], "crates/benix/src/lib.rs"))
+        self.assertFalse(owns([("*.rs", ["@a"])], "crates/benix/Cargo.toml"))
+        self.assertTrue(owns([("*.rs", ["@a"])], "crates/benix/src/lib.rs"))
+        self.assertFalse(owns([("/crates/ben?x", ["@a"])], "crates/benix/src/lib.rs"))  # wildcard tail: strict
+        # Fail closed on ambiguity: a broad-reading un-own after an owning rule wins.
+        self.assertFalse(owns([("*", ["@a"]), ("/crates/*", [])], "crates/benix/src/lib.rs"))
+        # Unsupported negation is skipped, as GitHub skips it.
+        self.assertFalse(owns([("!/crates/", ["@a"])], "crates/benix/src/lib.rs"))
+
+    def test_budget_types_are_not_coerced(self) -> None:
+        good = (REPO_ROOT / "policy" / "budgets.toml").read_text()
+        cases = [
+            ("privileged = true", 'privileged = "false"'),
+            ("privileged = true", "privileged = 1"),
+            ("ceiling = 29", "ceiling = true"),
+            ("baseline = 29", "baseline = true"),
+            ("ceiling = 29", 'ceiling = "29"'),
+        ]
+        for old, new in cases:
+            with tempfile.TemporaryDirectory() as d:
+                pol = Path(d) / "policy"
+                shutil.copytree(REPO_ROOT / "policy", pol)
+                self.assertIn(old, good)
+                (pol / "budgets.toml").write_text(good.replace(old, new, 1))
+                with self.assertRaises(deps_check.PolicyError, msg=new):
+                    deps_check.load_policy(pol)
 
     def test_committed_policy_loads(self) -> None:
         policy = deps_check.load_policy(REPO_ROOT / "policy")

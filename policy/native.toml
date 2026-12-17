@@ -4,13 +4,14 @@
 #   - its name ends in -sys (or _sys)
 #   - its manifest sets `links`
 #   - it has a non-optional build-dependency (or a resolved build edge) on one of [detect].build_dependencies
-#     (this is what catches blake3, which builds C and assembly through cc)
+#     (this is what catches blake3, which builds C and assembly through cc; pkg-config and vcpkg locate system or
+#     vendored C libraries, cxx-build compiles C++, nasm-rs assembles)
 #   - with `check --scan-native-sources`: it ships files with one of [detect].source_extensions
 # A native crate needs an [[allow]] ruling here as well as a Foundation or exception entry. [[deny]] always fails.
 schema = 1
 
 [detect]
-build_dependencies = ["cc", "cmake", "bindgen"]
+build_dependencies = ["cc", "cmake", "bindgen", "pkg-config", "vcpkg", "cxx-build", "nasm-rs"]
 source_extensions = [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".S", ".s", ".asm", ".o", ".obj", ".a", ".lib", ".so", ".dylib", ".dll"]
 
 # Ruled.

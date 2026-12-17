@@ -13,7 +13,7 @@ Subcommands
   check           enforce the policy (--mode advisory|strict) on --repo PATH or --all
   generate-deny   write deny/deny.toml for cargo-deny 0.20.2 (--check for drift)
   bom             emit a CycloneDX 1.5 JSON bill of materials with tiers and checksums
-  ratchet         prove budgets.toml only lowered ceilings against a git ref
+  ratchet         prove budgets.toml only ratcheted down against a git ref (fails closed on a bad ref)
 
 Rules (DEP-1 to DEP-12) are described in README.md.
 """
@@ -57,6 +57,10 @@ CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 SKIP_DIRS = frozenset({".git", "target", "node_modules"})
 FORBIDDEN_CONFIG_KEYS = ("source", "patch", "registries", "registry", "paths")
 DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+# Build-dependencies that mean a crate compiles or links native code (overridable in native.toml [detect]).
+DEFAULT_NATIVE_BUILD_DEPS = ("cc", "cmake", "bindgen", "pkg-config", "vcpkg", "cxx-build", "nasm-rs")
+# Files whose symlinking would hide them from the static scan (os.walk never follows a symlinked directory).
+SYMLINK_GUARDED = frozenset({".cargo", "Cargo.toml", "Cargo.lock"})
 
 EXIT_OK = 0
 EXIT_VIOLATIONS = 1
@@ -74,8 +78,28 @@ def _req(table: dict, key: str, typ, where: str):
     if key not in table:
         raise PolicyError(f"{where}: missing required key '{key}'")
     val = table[key]
-    if not isinstance(val, typ):
+    # bool is a subclass of int in Python: `baseline = true` must not pass as the integer 1.
+    if not isinstance(val, typ) or (isinstance(val, bool) and typ is int):
         raise PolicyError(f"{where}: key '{key}' must be {typ.__name__ if isinstance(typ, type) else typ}")
+    return val
+
+
+def _bool(table: dict, key: str, where: str, default: bool = False) -> bool:
+    """A TOML boolean, never coerced: `privileged = "false"` or `privileged = 0` is a policy error."""
+    if key not in table:
+        return default
+    val = table[key]
+    if not isinstance(val, bool):
+        raise PolicyError(f"{where}: key '{key}' must be a boolean (true or false), got {val!r}")
+    return val
+
+
+def _opt_str(table: dict, key: str, where: str, default: str = "") -> str:
+    if key not in table:
+        return default
+    val = table[key]
+    if not isinstance(val, str):
+        raise PolicyError(f"{where}: key '{key}' must be a string")
     return val
 
 
@@ -142,6 +166,7 @@ class Artifact:
     privileged: bool
     baseline: int
     ceiling: int
+    ruled_by: str = ""  # required by `ratchet` when the artifact id is new against the base ref
 
 
 @dataclass
@@ -218,7 +243,7 @@ def _load_toml(path: Path) -> dict:
             data = tomllib.load(fh)
     except FileNotFoundError:
         raise PolicyError(f"{path}: policy file missing") from None
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         raise PolicyError(f"{path}: {exc}") from None
     if data.get("schema") != SCHEMA:
         raise PolicyError(f"{path}: expected 'schema = {SCHEMA}'")
@@ -247,11 +272,11 @@ def load_policy(policy_dir: Path) -> Policy:
         roots[rid] = Root(
             id=rid,
             repo=_req(r, "repo", str, where),
-            manifest=r.get("manifest", "Cargo.toml"),
-            lock=r.get("lock", "Cargo.lock"),
+            manifest=_opt_str(r, "manifest", where, "Cargo.toml"),
+            lock=_opt_str(r, "lock", where, "Cargo.lock"),
             targets=_str_list(r, "targets", where),
             first_party=fp,
-            measured_at=r.get("measured_at", ""),
+            measured_at=_opt_str(r, "measured_at", where),
         )
     if not roots:
         raise PolicyError("roots.toml: no roots")
@@ -264,18 +289,20 @@ def load_policy(policy_dir: Path) -> Policy:
         where = f"budgets.toml artifact[{i}]"
         _only(
             a,
-            {"id", "root", "package", "features", "no_default_features", "privileged", "baseline", "ceiling", "note"},
+            {"id", "root", "package", "features", "no_default_features", "privileged", "baseline", "ceiling", "note", "ruled_by"},
             where,
         )
+        _opt_str(a, "note", where)
         art = Artifact(
             id=_req(a, "id", str, where),
             root=_req(a, "root", str, where),
             package=_req(a, "package", str, where),
             features=_str_list(a, "features", where, default=[]),
-            no_default_features=bool(a.get("no_default_features", False)),
-            privileged=bool(a.get("privileged", False)),
+            no_default_features=_bool(a, "no_default_features", where),
+            privileged=_bool(a, "privileged", where),
             baseline=_req(a, "baseline", int, where),
             ceiling=_req(a, "ceiling", int, where),
+            ruled_by=_opt_str(a, "ruled_by", where).strip(),
         )
         if art.id in seen_art:
             raise PolicyError(f"{where}: duplicate artifact id {art.id!r}")
@@ -308,7 +335,7 @@ def load_policy(policy_dir: Path) -> Policy:
             version=_req(c, "version", str, where),
             checksum=_checksum(c.get("checksum"), where),
             scopes=_scopes(c, where),
-            build_script=bool(c.get("build_script", False)),
+            build_script=_bool(c, "build_script", where),
             allowed_features=af,
             reason=_req(c, "reason", str, where),
             owner=_req(c, "owner", str, where),
@@ -345,7 +372,7 @@ def load_policy(policy_dir: Path) -> Policy:
                 root=root,
                 artifacts=arts,
                 scopes=_scopes(x, where),
-                build_script=bool(x.get("build_script", False)),
+                build_script=_bool(x, "build_script", where),
                 reason=reason,
                 expires=_date(_req(x, "expires", (str, _dt.date), where), where),
                 ruled_by=_req(x, "ruled_by", str, where),
@@ -418,7 +445,7 @@ def load_policy(policy_dir: Path) -> Policy:
         foundation=foundation,
         exceptions=exceptions,
         patches=patches,
-        native_detect_build_deps=_str_list(detect, "build_dependencies", "native.toml [detect]", default=["cc", "cmake", "bindgen"]),
+        native_detect_build_deps=_str_list(detect, "build_dependencies", "native.toml [detect]", default=list(DEFAULT_NATIVE_BUILD_DEPS)),
         native_source_extensions=_str_list(detect, "source_extensions", "native.toml [detect]", default=[]),
         native_allow=nat_allow,
         native_deny=nat_deny,
@@ -575,12 +602,32 @@ class LockPkg:
     checksum: str | None
 
 
+class LockError(Exception):
+    """A Cargo.lock is unreadable or malformed. Reported as a finding (fail closed), never a traceback."""
+
+
 def load_lock(path: Path) -> list[LockPkg]:
-    with path.open("rb") as fh:
-        doc = tomllib.load(fh)
+    try:
+        with path.open("rb") as fh:
+            doc = tomllib.load(fh)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        raise LockError(f"unreadable: {exc}") from None
+    pkgs = doc.get("package", [])
+    if not isinstance(pkgs, list):
+        raise LockError("[[package]] must be an array of tables")
     out = []
-    for p in doc.get("package", []):
-        out.append(LockPkg(p["name"], p["version"], p.get("source"), p.get("checksum")))
+    for i, p in enumerate(pkgs):
+        if not isinstance(p, dict):
+            raise LockError(f"package[{i}] is not a table")
+        name, version = p.get("name"), p.get("version")
+        source, checksum = p.get("source"), p.get("checksum")
+        if not isinstance(name, str) or not isinstance(version, str):
+            raise LockError(f"package[{i}] lacks a string name and version")
+        if source is not None and not isinstance(source, str):
+            raise LockError(f"package[{i}] ({name}@{version}) has a non-string source")
+        if checksum is not None and not isinstance(checksum, str):
+            raise LockError(f"package[{i}] ({name}@{version}) has a non-string checksum")
+        out.append(LockPkg(name, version, source, checksum))
     return out
 
 
@@ -614,14 +661,22 @@ def read_crate_source(name: str, version: str, checksum: str | None, vendor_dir:
             mf = cand / "Cargo.toml"
             if not mf.is_file():
                 continue
-            with mf.open("rb") as fh:
-                manifest = tomllib.load(fh)
-            if manifest.get("package", {}).get("version") != version:
+            try:
+                with mf.open("rb") as fh:
+                    manifest = tomllib.load(fh)
+            except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError):
+                return CrateSource({}, False, [], False)  # unverifiable: reported as checksum-mismatch
+            pkg = manifest.get("package")
+            if not isinstance(pkg, dict) or pkg.get("version") != version:
                 continue
             ok = False
             ck = cand / ".cargo-checksum.json"
             if ck.is_file() and checksum:
-                ok = json.loads(ck.read_text(encoding="utf-8")).get("package") == checksum
+                try:
+                    ck_doc = json.loads(ck.read_text(encoding="utf-8"))
+                    ok = isinstance(ck_doc, dict) and ck_doc.get("package") == checksum
+                except (ValueError, OSError):
+                    ok = False
             files = sorted(
                 str(p.relative_to(cand)).replace("\\", "/") for p in cand.rglob("*") if p.is_file()
             )
@@ -642,7 +697,9 @@ def read_crate_source(name: str, version: str, checksum: str | None, vendor_dir:
                 files = sorted(m.name[len(prefix):] for m in members if m.name.startswith(prefix))
                 mf = tf.extractfile(prefix + "Cargo.toml")
                 manifest = tomllib.loads(mf.read().decode("utf-8")) if mf else {}
-        except (tarfile.TarError, KeyError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        except (tarfile.TarError, KeyError, UnicodeDecodeError, tomllib.TOMLDecodeError, OSError):
+            return CrateSource({}, False, [], False)
+        if not isinstance(manifest.get("package", {}), dict):
             return CrateSource({}, False, [], False)
         return CrateSource(manifest, _has_build_script(manifest, files, ""), files, ok)
     return None
@@ -663,7 +720,10 @@ def _manifest_build_deps(manifest: dict) -> set[str]:
 
     def collect(tbl: dict) -> None:
         for key in ("build-dependencies", "build_dependencies"):
-            for dep, spec in (tbl.get(key) or {}).items():
+            deps = tbl.get(key)
+            if not isinstance(deps, dict):
+                continue
+            for dep, spec in deps.items():
                 if isinstance(spec, dict):
                     if spec.get("optional", False):
                         continue
@@ -672,7 +732,8 @@ def _manifest_build_deps(manifest: dict) -> set[str]:
                     names.add(dep)
 
     collect(manifest)
-    for tgt in (manifest.get("target") or {}).values():
+    targets = manifest.get("target")
+    for tgt in (targets.values() if isinstance(targets, dict) else ()):
         if isinstance(tgt, dict):
             collect(tgt)
     return names
@@ -704,7 +765,7 @@ def load_codeowners(repo: Path) -> list[tuple[str, list[str]]] | None:
         p = repo / loc
         if p.is_file():
             rules = []
-            for line in p.read_text(encoding="utf-8").splitlines():
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
                 line = line.split("#", 1)[0].strip()
                 if not line:
                     continue
@@ -714,29 +775,93 @@ def load_codeowners(repo: Path) -> list[tuple[str, list[str]]] | None:
     return None
 
 
-def _codeowners_match(pattern: str, rel: str) -> bool:
-    rel = rel.strip("/")
-    probe = (rel + "/x") if rel != "." else "x"
+def _co_segment(seg: str) -> str:
+    """One path segment of a CODEOWNERS pattern: `*` and `?` never cross `/`. `[...]` is not supported by GitHub
+    and is matched literally."""
+    out = []
+    for ch in seg:
+        if ch == "*":
+            out.append("[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(ch))
+    return "".join(out)
+
+
+def _codeowners_regex(pattern: str, *, strict: bool) -> re.Pattern | None:
+    """Compile a GitHub CODEOWNERS pattern to a regex over repository-relative FILE paths.
+
+    Semantics (GitHub docs, gitignore-derived): a leading `/` or any inner `/` anchors the pattern to the repository
+    root; otherwise it matches at any depth. `*` and `?` match within one segment only; only `**` crosses `/`
+    (`**/x` any leading dirs, `a/**/b` zero or more dirs, `a/**` everything inside a). A trailing `/` matches only a
+    directory, and with it everything inside. A pattern naming a directory literally (`/crates/app`) owns the files
+    beneath it.
+
+    GitHub documents one departure from gitignore: `docs/*` owns `docs/a.md` but NOT `docs/sub/b.md`. With
+    ``strict=True`` a wildcard final segment therefore never extends to descendants (the narrow, definite reading).
+    With ``strict=False`` it does (the broad, gitignore reading). The checker uses the strict reading to grant
+    ownership and the broad one to honour an un-owning rule, so any ambiguity fails closed.
+    Returns None for syntax GitHub rejects (`!` negation, an empty pattern), which GitHub skips.
+    """
+    if pattern.startswith("!") or pattern.startswith("\\#"):
+        return None
+    dir_only = pattern.endswith("/")
     anchored = pattern.startswith("/")
-    pat = pattern.strip("/")
-    if pat in ("*", "**"):
-        return True
-    if pattern.endswith("/"):
-        pat_dir = pat
-        if anchored or "/" in pat_dir:
-            return probe.startswith(pat_dir + "/") or fnmatch.fnmatch(probe, pat_dir + "/*")
-        return any(seg == pat_dir or fnmatch.fnmatch(seg, pat_dir) for seg in probe.split("/")[:-1])
-    if anchored or "/" in pat:
-        return fnmatch.fnmatch(probe, pat) or fnmatch.fnmatch(probe, pat + "/*") or probe.startswith(pat + "/")
-    return any(fnmatch.fnmatch(seg, pat) for seg in probe.split("/"))
+    body = pattern.strip("/")
+    if not body:
+        return None
+    if "/" in body:
+        anchored = True
+    segs = body.split("/")
+    parts = ["^"] if anchored else ["^(?:[^/]+/)*"]
+    last_wild = False
+    for i, seg in enumerate(segs):
+        last = i == len(segs) - 1
+        if seg == "**":
+            if last:
+                parts.append("[^/].*")  # everything inside (a/** never matches a itself)
+                return re.compile("".join(parts) + "$")
+            parts.append("(?:[^/]+/)*")  # zero or more whole directories, separator included
+            continue
+        if seg == "":
+            return None  # `a//b`
+        parts.append(_co_segment(seg))
+        if not last:
+            parts.append("/")
+        else:
+            last_wild = "*" in seg or "?" in seg
+    if last_wild and strict:
+        tail = "/[^/]+" if dir_only else ""  # a dir-only wildcard: direct files of the matched dirs, nothing deeper
+    else:
+        tail = "/.+" if dir_only else "(?:/.+)?"
+    return re.compile("".join(parts) + tail + "$")
 
 
-def codeowners_covers(rules: list[tuple[str, list[str]]], rel: str) -> bool:
-    owners: list[str] = []
-    for pattern, own in rules:
-        if _codeowners_match(pattern, rel):
-            owners = own
-    return bool(owners)
+def _codeowners_match(pattern: str, path: str, *, strict: bool = True) -> bool:
+    rx = _codeowners_regex(pattern, strict=strict)
+    return rx is not None and rx.match(path.strip("/")) is not None
+
+
+def codeowners_owns(rules: list[tuple[str, list[str]]], path: str) -> bool:
+    """Is the file at ``path`` owned? The last matching rule wins; an ambiguous match fails closed."""
+    for pattern, owners in reversed(rules):
+        if _codeowners_match(pattern, path, strict=True):
+            return bool(owners)
+        if _codeowners_match(pattern, path, strict=False) and not owners:
+            return False  # might un-own this file under the broad reading
+    return False
+
+
+def _codeowners_probes(rel: str) -> list[str]:
+    base = "" if rel in (".", "") else rel.strip("/") + "/"
+    # A direct file and a nested file: a member is covered only if new files at any depth would be owned.
+    return [base + "Cargo.toml", base + "src/deps-check-probe/nested.rs"]
+
+
+def codeowners_covers(rules: list[tuple[str, list[str]]], rel: str, files: list[str] | None = None) -> bool:
+    """A first-party member directory is covered when every file in it (and a direct and a nested probe) is owned."""
+    return all(codeowners_owns(rules, p) for p in [*_codeowners_probes(rel), *(files or [])])
 
 
 # --------------------------------------------------------------------------- findings
@@ -799,21 +924,58 @@ def _walk_files(repo: Path, names: set[str]) -> list[Path]:
     for dirpath, dirnames, filenames in os.walk(repo):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for f in sorted(filenames):
-            if f in names:
+            # Symlinked files are not read through; _scan_symlinks reports the guarded ones.
+            if f in names and not (Path(dirpath) / f).is_symlink():
                 out.append(Path(dirpath) / f)
+    return out
+
+
+def _scan_symlinks(repo: Path, rid: str) -> list[Finding]:
+    """os.walk does not descend into a symlinked directory, and a symlinked file points outside what is reviewed.
+
+    A symlinked `.cargo` directory, `Cargo.toml`, `Cargo.lock` or `.cargo/config(.toml)` is therefore never scanned
+    through: each is its own fail-closed finding, whatever it points at (or if it dangles)."""
+    out: list[Finding] = []
+    for dirpath, dirnames, filenames in os.walk(repo):
+        d = Path(dirpath)
+        for name in sorted(dirnames):
+            if name in SYMLINK_GUARDED and (d / name).is_symlink():
+                rel = (d / name).relative_to(repo).as_posix()
+                out.append(
+                    Finding("symlink", rid, f"{rel}: symlinked {name} directory is never scanned through; refusing (fail closed)", rel)
+                )
+        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS and not (d / x).is_symlink())
+        for name in sorted(filenames):
+            guarded = name in SYMLINK_GUARDED or (d.name == ".cargo" and name in ("config", "config.toml"))
+            if guarded and (d / name).is_symlink():
+                rel = (d / name).relative_to(repo).as_posix()
+                out.append(Finding("symlink", rid, f"{rel}: symlinked {name} is not scanned; refusing (fail closed)", rel))
+    return out
+
+
+def _member_files(repo: Path, rel_dir: str) -> list[str]:
+    base = repo if rel_dir in (".", "") else repo / rel_dir
+    if not base.is_dir() or base.is_symlink():
+        return []
+    out = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+        for name in sorted(filenames):
+            out.append((Path(dirpath) / name).relative_to(repo).as_posix())
     return out
 
 
 def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list[Finding]:
     f: list[Finding] = []
     rid = root.id
-    # Cargo.lock sources (every lock in the repo).
+    f.extend(_scan_symlinks(repo, rid))
+    # Cargo.lock sources (every lock in the repo; a symlinked lock is reported above and not read).
     for lock in _walk_files(repo, {"Cargo.lock"}):
         rel = lock.relative_to(repo).as_posix()
         try:
             pkgs = load_lock(lock)
-        except (tomllib.TOMLDecodeError, KeyError) as exc:
-            f.append(Finding("lock-unreadable", rid, f"{rel}: {exc}"))
+        except LockError as exc:
+            f.append(Finding("lock-unreadable", rid, f"{rel}: {exc}; refusing (fail closed)"))
             continue
         for p in pkgs:
             if p.source is None or p.source in CRATES_IO_SOURCES:
@@ -829,8 +991,8 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
         try:
             with mf.open("rb") as fh:
                 doc = tomllib.load(fh)
-        except tomllib.TOMLDecodeError as exc:
-            f.append(Finding("manifest-unreadable", rid, f"{rel}: {exc}"))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+            f.append(Finding("manifest-unreadable", rid, f"{rel}: {exc}; refusing (fail closed)"))
             continue
         for tbl_name, tbl in _dep_tables(doc):
             for dep, spec in tbl.items():
@@ -867,7 +1029,7 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
         rel = cfg.relative_to(repo).as_posix()
         try:
             doc = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
             f.append(Finding("cargo-config", rid, f"{rel}: unreadable ({exc}); refusing (fail closed)"))
             continue
         for k in FORBIDDEN_CONFIG_KEYS:
@@ -880,7 +1042,7 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
         f.append(Finding("codeowners", rid, "no CODEOWNERS file; first-party members must be CODEOWNERS-protected (DEP-1)"))
     else:
         for rel_dir, name in sorted(root.first_party.items()):
-            if not codeowners_covers(rules, rel_dir):
+            if not codeowners_covers(rules, rel_dir, _member_files(repo, rel_dir)):
                 f.append(Finding("codeowners", rid, f"first-party member {name} ({rel_dir}) is not covered by CODEOWNERS", name))
     return f
 
@@ -949,7 +1111,11 @@ def analyse_root(
     if not lock_path.is_file():
         findings.append(Finding("lock-missing", root.id, f"{root.lock} is not committed; every root needs a Cargo.lock (DEP-9)"))
         return RootResult(root, repo, crates, paths, counts, closures, edges, findings)
-    lock = load_lock(lock_path)
+    try:
+        lock = load_lock(lock_path)
+    except LockError as exc:
+        findings.append(Finding("lock-unreadable", root.id, f"{root.lock}: {exc}; refusing (fail closed)"))
+        return RootResult(root, repo, crates, paths, counts, closures, edges, _dedupe(findings))
     lock_index: dict[tuple[str, str], list[LockPkg]] = {}
     for p in lock:
         lock_index.setdefault((p.name, p.version), []).append(p)
@@ -1567,21 +1733,85 @@ def cmd_bom(policy: Policy, args) -> int:
     return EXIT_VIOLATIONS if blocking else EXIT_OK
 
 
+def _git(top: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True)
+
+
+def _old_budgets(text: str, where: str) -> dict[str, dict]:
+    """Parse the base ref's budgets.toml. Anything malformed is a policy error: the ratchet never guesses."""
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PolicyError(f"{where}: unparseable ({exc}); cannot ratchet (fail closed)") from None
+    arts = doc.get("artifact", [])
+    if not isinstance(arts, list):
+        raise PolicyError(f"{where}: [[artifact]] must be an array of tables")
+    old: dict[str, dict] = {}
+    for i, a in enumerate(arts):
+        w = f"{where} artifact[{i}]"
+        if not isinstance(a, dict):
+            raise PolicyError(f"{w}: not a table")
+        aid = _req(a, "id", str, w)
+        if aid in old:
+            raise PolicyError(f"{w}: duplicate artifact id {aid!r}")
+        old[aid] = {
+            "ceiling": _req(a, "ceiling", int, w),
+            "privileged": _bool(a, "privileged", w),
+            "root": _req(a, "root", str, w),
+            "package": _req(a, "package", str, w),
+        }
+    return old
+
+
 def cmd_ratchet(policy: Policy, args) -> int:
-    rel = (policy.policy_dir / "budgets.toml").resolve().relative_to(REPO_ROOT).as_posix()
-    proc = subprocess.run(["git", "-C", str(REPO_ROOT), "show", f"{args.base}:{rel}"], capture_output=True, text=True)
+    """DEP-8: budgets only ratchet down against ``--base``. Fails closed on anything it cannot prove."""
+    budgets = (policy.policy_dir / "budgets.toml").resolve()
+    proc = _git(budgets.parent, "rev-parse", "--show-toplevel")
     if proc.returncode != 0:
-        print(f"no budgets.toml at {args.base}; nothing to ratchet against")
+        raise PolicyError(f"{budgets} is not inside a git work tree; cannot ratchet (fail closed)")
+    top = Path(proc.stdout.strip()).resolve()
+    rel = budgets.relative_to(top).as_posix()
+    base = args.base or ""
+    if not base.strip() or base.startswith("-"):
+        raise PolicyError(f"--base {base!r} is not a git ref; cannot ratchet (fail closed)")
+    proc = _git(top, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}")
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise PolicyError(f"--base {base!r} does not resolve to a commit; cannot ratchet (fail closed)")
+    sha = proc.stdout.strip()
+    # Only a budgets.toml that is genuinely absent at a valid commit passes without a comparison.
+    proc = _git(top, "ls-tree", "-z", "--name-only", sha, "--", rel)
+    if proc.returncode != 0:
+        raise PolicyError(f"git ls-tree {sha} -- {rel} failed: {proc.stderr.strip()}; cannot ratchet (fail closed)")
+    if not proc.stdout.strip("\0"):
+        print(f"ratchet vs {base} ({sha[:12]}): {rel} does not exist there; nothing to ratchet against")
         return EXIT_OK
-    old = {a["id"]: a for a in tomllib.loads(proc.stdout).get("artifact", [])}
-    bad = 0
+    proc = _git(top, "show", f"{sha}:{rel}")
+    if proc.returncode != 0:
+        raise PolicyError(f"git show {sha}:{rel} failed: {proc.stderr.strip()}; cannot ratchet (fail closed)")
+    old = _old_budgets(proc.stdout, f"{rel}@{sha[:12]}")
+
+    problems: list[str] = []
+    new_ids = {a.id for a in policy.artifacts}
+    for oid in sorted(set(old) - new_ids):
+        problems.append(f"{oid} was removed or renamed; an artifact id may never leave budgets.toml (DEP-8)")
     for a in policy.artifacts:
         o = old.get(a.id)
-        if o is not None and a.ceiling > o["ceiling"]:
-            print(f"ratchet: {a.id} ceiling raised {o['ceiling']} -> {a.ceiling} (DEP-8: only ever lowered)")
-            bad += 1
-    print(f"ratchet vs {args.base}: {'FAIL' if bad else 'ok'}")
-    return EXIT_VIOLATIONS if bad else EXIT_OK
+        if o is None:
+            if not a.ruled_by:
+                problems.append(f"{a.id} is new against {base} and carries no ruled_by; a new budget needs an explicit ruling (DEP-8)")
+            continue
+        if a.ceiling > o["ceiling"]:
+            problems.append(f"{a.id} ceiling raised {o['ceiling']} -> {a.ceiling} (DEP-8: only ever lowered)")
+        if o["privileged"] and not a.privileged:
+            problems.append(f"{a.id} privileged changed true -> false; privilege is never dropped by a budget edit (DEP-7, DEP-8)")
+        if (a.root, a.package) != (o["root"], o["package"]):
+            problems.append(
+                f"{a.id} now measures {a.root}/{a.package} instead of {o['root']}/{o['package']}; that is a rename (DEP-8)"
+            )
+    for p in problems:
+        print(f"ratchet: {p}")
+    print(f"ratchet vs {base} ({sha[:12]}): {'FAIL' if problems else 'ok'}")
+    return EXIT_VIOLATIONS if problems else EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1618,7 +1848,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--artifact", help="artifact id from budgets.toml (default: whole root)")
     b.add_argument("--output", "-o")
 
-    r = sub.add_parser("ratchet", help="fail if any budget ceiling rose against a git ref")
+    r = sub.add_parser(
+        "ratchet",
+        help="fail if, against a git ref, a ceiling rose, an artifact id was removed or added without ruled_by, "
+        "or privileged went true -> false (an unresolvable ref fails closed)",
+    )
     r.add_argument("--base", default="origin/main")
     return p
 
@@ -1636,6 +1870,10 @@ def main(argv: list[str] | None = None) -> int:
         }[args.cmd](policy, args)
     except PolicyError as exc:
         print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        # Last line of defence: an unreadable or malformed input is a clean refusal, never a traceback.
+        print(f"error: {type(exc).__name__}: {exc}; refusing (fail closed)", file=sys.stderr)
         return EXIT_ERROR
 
 

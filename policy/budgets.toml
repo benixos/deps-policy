@@ -8,7 +8,9 @@
 #
 # baseline: the measurement at the re-baseline (0.2 row 21), 2026-12-17. ceiling: may only ever be LOWERED; the
 # checker refuses ceiling > baseline and `ratchet --base <ref>` refuses any raised ceiling.
-# privileged: the artifact is its own build and its crates must carry allowed_features in foundation.toml.
+# privileged: the artifact is its own build and its crates must carry allowed_features in foundation.toml. It must be a
+# real boolean, and `ratchet` refuses true -> false.
+# ruled_by: required by `ratchet` on an artifact id that is new against the base ref. Ids are never removed or renamed.
 schema = 1
 
 [[artifact]]
