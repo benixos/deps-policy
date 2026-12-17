@@ -1,0 +1,62 @@
+# Every root (a Cargo workspace with a committed Cargo.lock) the policy covers. DEP-9.
+#
+# targets: the counted host profiles (DJ, 2026-12-16): ubuntu = Linux x86_64 + aarch64, darwin = Apple aarch64 + x86_64.
+#          win32 is client-only and informational, so Windows-only crates are not counted or checked here.
+# first_party: the T0 path members. A path crate that is not listed here, or that CODEOWNERS does not cover,
+#              is treated as vendored third-party code and fails the check (DEP-1).
+schema = 1
+
+[[root]]
+id = "benixos"
+repo = "benixos/benixos"
+measured_at = "6bdc36d"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "benix", path = "crates/benix" },
+    { name = "benix-executor", path = "crates/benix-executor" },
+    { name = "benix-host", path = "crates/benix-host" },
+    { name = "benix-kit-manifest", path = "crates/benix-kit-manifest" },
+    { name = "benix-kit-service", path = "crates/benix-kit-service" },
+    { name = "benix-native", path = "crates/benix-native" },
+    { name = "benix-runtime", path = "crates/benix-runtime" },
+    { name = "benix-serve", path = "crates/benix-serve" },
+    { name = "benix-spawn", path = "crates/benix-spawn" },
+    { name = "benix-status", path = "crates/benix-status" },
+    { name = "benix-supervisor-core", path = "crates/benix-supervisor-core" },
+    { name = "venue-ctl", path = "crates/venue-ctl" },
+    { name = "venue-keepalive", path = "crates/venue-keepalive" },
+    { name = "venue-native", path = "crates/venue-native" },
+    { name = "venue-node", path = "crates/venue-node" },
+    # hearth/ is a nested workspace that 0.2 row 25 folds into the root (R24/R25). Its in-repo crates are first-party;
+    # it is not measured as a root because it does not resolve offline (git + private-registry deps, sibling paths).
+    { name = "benix-lab", path = "hearth/crates/benix-lab" },
+    { name = "benixos-hearth-apps-manager", path = "hearth/crates/hearth-apps-manager" },
+    { name = "benixos-hearth-apps-order", path = "hearth/crates/hearth-apps-order" },
+    { name = "benixos-hearth-device", path = "hearth/crates/hearth-device" },
+    { name = "benixos-hearth-host", path = "hearth/crates/hearth-host" },
+    { name = "benixos-venue-exporter", path = "hearth/crates/venue-exporter" },
+    { name = "benixos-venue-wire", path = "hearth/crates/venue-wire" },
+]
+
+[[root]]
+id = "identity-kit"
+repo = "slash-builder/identity-kit"
+measured_at = "351ecd2"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "slashbuilder-identity-kit", path = "." },
+]

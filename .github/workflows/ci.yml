@@ -1,0 +1,78 @@
+# CI for benixos/deps-policy. This is a mirror: the gate is the hermetic offline checker run on the tagging host
+# (R25 decision 1). Everything here runs offline against synthetic fixtures; no sibling repository is needed.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain versions (python3 >= 3.11 for tomllib; cargo for cargo tree)
+        run: |
+          python3 --version
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          cargo --version
+      - name: Gate-proof suite
+        run: python3 -m unittest discover -s checker -p 'test_*.py' -v
+      - name: deny/deny.toml matches policy/
+        run: python3 checker/deps_check.py generate-deny --check
+      - name: Budgets only ratchet down
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 checker/deps_check.py ratchet --base "$BASE_SHA"
+
+  hygiene:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every action is pinned to a full commit SHA
+        run: |
+          set -eu
+          bad=$(grep -rnE '^\s*(-\s*)?uses:' .github/workflows | grep -vE 'uses:\s*[^@[:space:]]+@[0-9a-f]{40}(\s|$)' || true)
+          if [ -n "$bad" ]; then echo "unpinned action reference:"; echo "$bad"; exit 1; fi
+          echo "all action references are SHA-pinned"
+      - name: No internal references, private submodules or agent context in a public repo
+        run: |
+          set -eu
+          if git ls-files | grep -E '(^|/)(AGENT\.md|CLAUDE\.md|\.gitmodules)$|^\.claude/'; then echo "forbidden file tracked"; exit 1; fi
+          if git grep -n -I -E 'softsurve\.com|192\.168\.[0-9]+\.[0-9]+|\bjbot\b|dlockamy/(vault|agents|skills|context)|lockamy-studios/|/Users/' -- . ':!.github/workflows/ci.yml'; then echo "internal reference found"; exit 1; fi
+
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Every commit is signed off
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          missing=0
+          for c in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
+            if ! git show -s --format=%B "$c" | grep -qE '^Signed-off-by: .+ <.+@.+>$'; then
+              echo "commit $c has no Signed-off-by line (use: git commit -s)"; missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]

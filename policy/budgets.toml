@@ -1,0 +1,55 @@
+# Per-binary / per-role third-party crate-count ceilings. DEP-8.
+#
+# Measured with the release build command's closure:
+#   cargo tree -p <package> [--no-default-features] [-F <features>] -e normal,build --locked --offline --target <t>
+# for each counted target in roots.toml; the figure is the maximum over those targets. Proc-macros and build
+# dependencies count (they are built and run). Dev-dependencies do not (they are not in a release build). Never
+# --all-features, never --workspace.
+#
+# baseline: the measurement at the re-baseline (0.2 row 21), 2026-12-17. ceiling: may only ever be LOWERED; the
+# checker refuses ceiling > baseline and `ratchet --base <ref>` refuses any raised ceiling.
+# privileged: the artifact is its own build and its crates must carry allowed_features in foundation.toml. It must be a
+# real boolean, and `ratchet` refuses true -> false.
+# ruled_by: required by `ratchet` on an artifact id that is new against the base ref. Ids are never removed or renamed.
+schema = 1
+
+[[artifact]]
+id = "benix"
+root = "benixos"
+package = "benix"
+baseline = 29
+ceiling = 29
+note = "benixos 6bdc36d; 29 on all four targets. Was 11 for the 0.2 skeleton (plan v2); benix serve, toml and sha2 since."
+
+[[artifact]]
+id = "venue-ctl"
+root = "benixos"
+package = "venue-ctl"
+baseline = 45
+ceiling = 45
+note = "benixos 6bdc36d; 45 on x86_64 Linux and macOS, 44 on aarch64."
+
+[[artifact]]
+id = "venue-keepalive"
+root = "benixos"
+package = "venue-keepalive"
+baseline = 45
+ceiling = 45
+note = "benixos 6bdc36d; 45 on x86_64 Linux and macOS, 44 on aarch64."
+
+[[artifact]]
+id = "venue-node"
+root = "benixos"
+package = "venue-node"
+privileged = true
+baseline = 107
+ceiling = 107
+note = "benixos 6bdc36d; 107 on all four targets (release: docker/venue-node.Dockerfile, default features). Holds the Docker socket."
+
+[[artifact]]
+id = "identity-kit"
+root = "identity-kit"
+package = "slashbuilder-identity-kit"
+baseline = 146
+ceiling = 146
+note = "identity-kit 351ecd2 (before the 0.2 row 26 split); default features; 146 x86_64 macOS, 145 x86_64 Linux and aarch64 macOS, 144 aarch64 Linux."

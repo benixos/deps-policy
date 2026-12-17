@@ -1,0 +1,69 @@
+# T3: native code. DEP-2, 0.2 row 28.
+#
+# A crate is native if ANY of these holds:
+#   - its name ends in -sys (or _sys)
+#   - its manifest sets `links`
+#   - it has a non-optional build-dependency (or a resolved build edge) on one of [detect].build_dependencies
+#     (this is what catches blake3, which builds C and assembly through cc; pkg-config and vcpkg locate system or
+#     vendored C libraries, cxx-build compiles C++, nasm-rs assembles)
+#   - with `check --scan-native-sources`: it ships files with one of [detect].source_extensions
+# A native crate needs an [[allow]] ruling here as well as a Foundation or exception entry. [[deny]] always fails.
+schema = 1
+
+[detect]
+build_dependencies = ["cc", "cmake", "bindgen", "pkg-config", "vcpkg", "cxx-build", "nasm-rs"]
+source_extensions = [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".S", ".s", ".asm", ".o", ".obj", ".a", ".lib", ".so", ".dylib", ".dll"]
+
+# Ruled.
+
+[[allow]]
+name = "ring"
+reason = "TLS backend ruled 2026-12-16 (R25 decision 5): ring, not aws-lc (which needs cmake). C and assembly via cc."
+
+# Seeded from the 2026-12-17 measurement; detected but NOT yet ruled. security-engineer confirms at 0.2 row 28.
+
+[[allow]]
+name = "linux-raw-sys"
+reason = "SEEDED, unruled: detected by the -sys name only. Generated pure-Rust Linux UAPI bindings; no links, no build script, no C (checked at seed). Via rustix."
+
+[[allow]]
+name = "core-foundation-sys"
+reason = "SEEDED, unruled: detected by the -sys name. Binds the macOS CoreFoundation system framework; no vendored C. macOS targets only, identity-kit (TLS roots)."
+
+[[allow]]
+name = "cc"
+reason = "SEEDED, unruled: the C build driver that ring's build script uses. Flagged only by --scan-native-sources (it ships a small compiler-detection .c file)."
+
+# Denied in the line (0.2 row 28). The checker matches these names exactly; cargo-deny gets them as [bans] deny.
+
+[[deny]]
+name = "zstd-sys"
+reason = "0.2 row 28: drop zstd-sys from Hearth (vendored C zstd)"
+
+[[deny]]
+name = "libsqlite3-sys"
+reason = "0.2 row 28: no sqlite in the line"
+
+[[deny]]
+name = "rusqlite"
+reason = "0.2 row 28: no sqlite in the line"
+
+[[deny]]
+name = "sqlite3-src"
+reason = "0.2 row 28: no sqlite in the line"
+
+[[deny]]
+name = "onig"
+reason = "0.2 row 28: no oniguruma in the line"
+
+[[deny]]
+name = "onig_sys"
+reason = "0.2 row 28: no oniguruma in the line"
+
+[[deny]]
+name = "dbus"
+reason = "0.2 row 28: no libdbus in the line"
+
+[[deny]]
+name = "libdbus-sys"
+reason = "0.2 row 28: no libdbus in the line"

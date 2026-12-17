@@ -1,0 +1,24 @@
+# T2: per-artifact exceptions. DEP-2.
+#
+# Each [[exception]] allows one crate (name + exact version + Cargo.lock checksum) in the listed artifacts of one root,
+# with a mandatory reason, the ruling's author, and an ISO expiry date. An expired entry fails the check, and a crate
+# that appears in an artifact the exception does not list fails it too.
+#
+# [[patch]] entries are the only way a `[patch]` / `[replace]` table may pass (for example the vendored webrtc-sctp
+# patch, 0.2 row 25), with the same reason / ruled_by / expiry rules.
+#
+# EMPTY ON PURPOSE. No T2 ruling exists yet: the 2026-12-16 rulings fold hearth-host and its git/private-registry
+# dependencies into the root workspace instead of waiving them ("a waiver now needs a new ruling"), and the bollard
+# waiver in plan v2 is a fallback that has not been ruled. Example shape:
+#
+# [[exception]]
+# name = "example"
+# version = "1.2.3"
+# checksum = "<64 hex from Cargo.lock>"
+# root = "benixos"
+# artifacts = ["venue-node"]
+# scopes = ["runtime"]
+# reason = "why first-party is not reasonable yet, and the plan to remove it"
+# ruled_by = "DJ, 2026-12-xx"
+# expires = 2027-03-31
+schema = 1

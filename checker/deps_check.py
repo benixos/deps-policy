@@ -1,0 +1,1881 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""deps_check: the BenixOS third-party crate policy checker.
+
+Python 3.11+ standard library only (``tomllib``). Hermetic and offline: every
+closure is measured with ``cargo tree --locked --offline`` (never
+``cargo metadata``), and cargo is run from a neutral working directory so a
+repository's own ``.cargo/config.toml`` or ``rust-toolchain.toml`` is never
+loaded. Those files are scanned statically instead.
+
+Subcommands
+  census          measure third-party closures for the artifacts in budgets.toml
+  check           enforce the policy (--mode advisory|strict) on --repo PATH or --all
+  generate-deny   write deny/deny.toml for cargo-deny 0.20.2 (--check for drift)
+  bom             emit a CycloneDX 1.5 JSON bill of materials with tiers and checksums
+  ratchet         prove budgets.toml only ratcheted down against a git ref (fails closed on a bad ref)
+
+Rules (DEP-1 to DEP-12) are described in README.md.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import difflib
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+TOOL_NAME = "deps_check"
+TOOL_VERSION = "0.1.0"
+SCHEMA = 1
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_POLICY_DIR = REPO_ROOT / "policy"
+DEFAULT_DENY_PATH = REPO_ROOT / "deny" / "deny.toml"
+
+CRATES_IO_SOURCES = frozenset(
+    {
+        "registry+https://github.com/rust-lang/crates.io-index",
+        "sparse+https://index.crates.io/",
+    }
+)
+CRATES_IO_INDEX = "https://github.com/rust-lang/crates.io-index"
+
+SCOPES = ("runtime", "build", "proc-macro", "dev")
+CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+SKIP_DIRS = frozenset({".git", "target", "node_modules"})
+FORBIDDEN_CONFIG_KEYS = ("source", "patch", "registries", "registry", "paths")
+DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+# Build-dependencies that mean a crate compiles or links native code (overridable in native.toml [detect]).
+DEFAULT_NATIVE_BUILD_DEPS = ("cc", "cmake", "bindgen", "pkg-config", "vcpkg", "cxx-build", "nasm-rs")
+# Files whose symlinking would hide them from the static scan (os.walk never follows a symlinked directory).
+SYMLINK_GUARDED = frozenset({".cargo", "Cargo.toml", "Cargo.lock"})
+
+EXIT_OK = 0
+EXIT_VIOLATIONS = 1
+EXIT_ERROR = 2
+
+
+class PolicyError(Exception):
+    """A policy file or an invocation is malformed. Always fatal (fail closed)."""
+
+
+# --------------------------------------------------------------------------- policy
+
+
+def _req(table: dict, key: str, typ, where: str):
+    if key not in table:
+        raise PolicyError(f"{where}: missing required key '{key}'")
+    val = table[key]
+    # bool is a subclass of int in Python: `baseline = true` must not pass as the integer 1.
+    if not isinstance(val, typ) or (isinstance(val, bool) and typ is int):
+        raise PolicyError(f"{where}: key '{key}' must be {typ.__name__ if isinstance(typ, type) else typ}")
+    return val
+
+
+def _bool(table: dict, key: str, where: str, default: bool = False) -> bool:
+    """A TOML boolean, never coerced: `privileged = "false"` or `privileged = 0` is a policy error."""
+    if key not in table:
+        return default
+    val = table[key]
+    if not isinstance(val, bool):
+        raise PolicyError(f"{where}: key '{key}' must be a boolean (true or false), got {val!r}")
+    return val
+
+
+def _opt_str(table: dict, key: str, where: str, default: str = "") -> str:
+    if key not in table:
+        return default
+    val = table[key]
+    if not isinstance(val, str):
+        raise PolicyError(f"{where}: key '{key}' must be a string")
+    return val
+
+
+def _only(table: dict, allowed: set[str], where: str) -> None:
+    extra = set(table) - allowed
+    if extra:
+        raise PolicyError(f"{where}: unknown key(s) {sorted(extra)}")
+
+
+def _str_list(table: dict, key: str, where: str, default=None) -> list[str]:
+    if key not in table:
+        if default is None:
+            raise PolicyError(f"{where}: missing required key '{key}'")
+        return list(default)
+    val = table[key]
+    if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
+        raise PolicyError(f"{where}: key '{key}' must be a list of strings")
+    return list(val)
+
+
+def _date(val, where: str) -> _dt.date:
+    if isinstance(val, _dt.date) and not isinstance(val, _dt.datetime):
+        return val
+    if isinstance(val, str):
+        try:
+            return _dt.date.fromisoformat(val)
+        except ValueError:
+            pass
+    raise PolicyError(f"{where}: expiry must be an ISO date (YYYY-MM-DD), got {val!r}")
+
+
+def _checksum(val, where: str) -> str:
+    if not isinstance(val, str) or not re.fullmatch(r"[0-9a-f]{64}", val):
+        raise PolicyError(f"{where}: checksum must be 64 lowercase hex characters")
+    return val
+
+
+def _scopes(table: dict, where: str) -> list[str]:
+    scopes = _str_list(table, "scopes", where)
+    bad = [s for s in scopes if s not in SCOPES]
+    if bad or not scopes:
+        raise PolicyError(f"{where}: scopes must be a non-empty subset of {list(SCOPES)}, got {scopes}")
+    return scopes
+
+
+@dataclass
+class Root:
+    id: str
+    repo: str
+    manifest: str
+    lock: str
+    targets: list[str]
+    first_party: dict[str, str]  # relative dir -> package name
+    measured_at: str = ""
+
+
+@dataclass
+class Artifact:
+    id: str
+    root: str
+    package: str
+    features: list[str]
+    no_default_features: bool
+    privileged: bool
+    baseline: int
+    ceiling: int
+    ruled_by: str = ""  # required by `ratchet` when the artifact id is new against the base ref
+
+
+@dataclass
+class FoundationEntry:
+    name: str
+    version: str
+    checksum: str
+    scopes: list[str]
+    build_script: bool
+    allowed_features: list[str] | None
+    reason: str
+    owner: str
+
+
+@dataclass
+class Exception_:
+    name: str
+    version: str
+    checksum: str
+    root: str
+    artifacts: list[str]
+    scopes: list[str]
+    build_script: bool
+    reason: str
+    expires: _dt.date
+    ruled_by: str
+    allowed_features: list[str] | None = None
+
+
+@dataclass
+class PatchException:
+    root: str
+    manifest: str
+    package: str
+    reason: str
+    expires: _dt.date
+    ruled_by: str
+
+
+@dataclass
+class NativeRule:
+    name: str  # glob
+    reason: str
+    versions: list[str] | None = None
+
+
+@dataclass
+class SkipEntry:
+    name: str
+    version: str
+    root: str
+    reason: str
+    expires: _dt.date
+
+
+@dataclass
+class Policy:
+    roots: dict[str, Root]
+    artifacts: list[Artifact]
+    foundation: dict[tuple[str, str], FoundationEntry]
+    exceptions: list[Exception_]
+    patches: list[PatchException]
+    native_detect_build_deps: list[str]
+    native_source_extensions: list[str]
+    native_allow: list[NativeRule]
+    native_deny: list[NativeRule]
+    skips: list[SkipEntry]
+    policy_dir: Path
+
+
+def _load_toml(path: Path) -> dict:
+    try:
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        raise PolicyError(f"{path}: policy file missing") from None
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        raise PolicyError(f"{path}: {exc}") from None
+    if data.get("schema") != SCHEMA:
+        raise PolicyError(f"{path}: expected 'schema = {SCHEMA}'")
+    return data
+
+
+def load_policy(policy_dir: Path) -> Policy:
+    policy_dir = Path(policy_dir)
+    roots_doc = _load_toml(policy_dir / "roots.toml")
+    _only(roots_doc, {"schema", "root"}, "roots.toml")
+    roots: dict[str, Root] = {}
+    for i, r in enumerate(roots_doc.get("root", [])):
+        where = f"roots.toml root[{i}]"
+        _only(r, {"id", "repo", "manifest", "lock", "targets", "first_party", "measured_at"}, where)
+        rid = _req(r, "id", str, where)
+        if rid in roots:
+            raise PolicyError(f"{where}: duplicate root id {rid!r}")
+        fp: dict[str, str] = {}
+        for j, m in enumerate(_req(r, "first_party", list, where)):
+            w2 = f"{where} first_party[{j}]"
+            if not isinstance(m, dict):
+                raise PolicyError(f"{w2}: must be a table {{ name, path }}")
+            _only(m, {"name", "path"}, w2)
+            p = _norm_rel(_req(m, "path", str, w2))
+            fp[p] = _req(m, "name", str, w2)
+        roots[rid] = Root(
+            id=rid,
+            repo=_req(r, "repo", str, where),
+            manifest=_opt_str(r, "manifest", where, "Cargo.toml"),
+            lock=_opt_str(r, "lock", where, "Cargo.lock"),
+            targets=_str_list(r, "targets", where),
+            first_party=fp,
+            measured_at=_opt_str(r, "measured_at", where),
+        )
+    if not roots:
+        raise PolicyError("roots.toml: no roots")
+
+    budgets_doc = _load_toml(policy_dir / "budgets.toml")
+    _only(budgets_doc, {"schema", "artifact"}, "budgets.toml")
+    artifacts: list[Artifact] = []
+    seen_art: set[str] = set()
+    for i, a in enumerate(budgets_doc.get("artifact", [])):
+        where = f"budgets.toml artifact[{i}]"
+        _only(
+            a,
+            {"id", "root", "package", "features", "no_default_features", "privileged", "baseline", "ceiling", "note", "ruled_by"},
+            where,
+        )
+        _opt_str(a, "note", where)
+        art = Artifact(
+            id=_req(a, "id", str, where),
+            root=_req(a, "root", str, where),
+            package=_req(a, "package", str, where),
+            features=_str_list(a, "features", where, default=[]),
+            no_default_features=_bool(a, "no_default_features", where),
+            privileged=_bool(a, "privileged", where),
+            baseline=_req(a, "baseline", int, where),
+            ceiling=_req(a, "ceiling", int, where),
+            ruled_by=_opt_str(a, "ruled_by", where).strip(),
+        )
+        if art.id in seen_art:
+            raise PolicyError(f"{where}: duplicate artifact id {art.id!r}")
+        seen_art.add(art.id)
+        if art.root not in roots:
+            raise PolicyError(f"{where}: unknown root {art.root!r}")
+        if art.ceiling > art.baseline:
+            raise PolicyError(
+                f"{where}: ceiling {art.ceiling} exceeds baseline {art.baseline}; budgets are ratchet-only (DEP-8)"
+            )
+        if art.ceiling < 0:
+            raise PolicyError(f"{where}: ceiling must be >= 0")
+        artifacts.append(art)
+
+    found_doc = _load_toml(policy_dir / "foundation.toml")
+    _only(found_doc, {"schema", "crate"}, "foundation.toml")
+    foundation: dict[tuple[str, str], FoundationEntry] = {}
+    for i, c in enumerate(found_doc.get("crate", [])):
+        where = f"foundation.toml crate[{i}]"
+        _only(
+            c,
+            {"name", "version", "checksum", "scopes", "build_script", "allowed_features", "reason", "owner"},
+            where,
+        )
+        af = None
+        if "allowed_features" in c:
+            af = _str_list(c, "allowed_features", where)
+        e = FoundationEntry(
+            name=_req(c, "name", str, where),
+            version=_req(c, "version", str, where),
+            checksum=_checksum(c.get("checksum"), where),
+            scopes=_scopes(c, where),
+            build_script=_bool(c, "build_script", where),
+            allowed_features=af,
+            reason=_req(c, "reason", str, where),
+            owner=_req(c, "owner", str, where),
+        )
+        key = (e.name, e.version)
+        if key in foundation:
+            raise PolicyError(f"{where}: duplicate entry {e.name}@{e.version}")
+        foundation[key] = e
+
+    exc_doc = _load_toml(policy_dir / "exceptions.toml")
+    _only(exc_doc, {"schema", "exception", "patch"}, "exceptions.toml")
+    exceptions: list[Exception_] = []
+    for i, x in enumerate(exc_doc.get("exception", [])):
+        where = f"exceptions.toml exception[{i}]"
+        _only(
+            x,
+            {"name", "version", "checksum", "root", "artifacts", "scopes", "build_script", "allowed_features", "reason", "expires", "ruled_by"},
+            where,
+        )
+        reason = _req(x, "reason", str, where).strip()
+        if not reason:
+            raise PolicyError(f"{where}: reason must not be empty")
+        root = _req(x, "root", str, where)
+        if root not in roots:
+            raise PolicyError(f"{where}: unknown root {root!r}")
+        arts = _str_list(x, "artifacts", where)
+        if not arts:
+            raise PolicyError(f"{where}: an exception is per artifact; 'artifacts' must not be empty")
+        exceptions.append(
+            Exception_(
+                name=_req(x, "name", str, where),
+                version=_req(x, "version", str, where),
+                checksum=_checksum(x.get("checksum"), where),
+                root=root,
+                artifacts=arts,
+                scopes=_scopes(x, where),
+                build_script=_bool(x, "build_script", where),
+                reason=reason,
+                expires=_date(_req(x, "expires", (str, _dt.date), where), where),
+                ruled_by=_req(x, "ruled_by", str, where),
+                allowed_features=_str_list(x, "allowed_features", where) if "allowed_features" in x else None,
+            )
+        )
+    patches: list[PatchException] = []
+    for i, x in enumerate(exc_doc.get("patch", [])):
+        where = f"exceptions.toml patch[{i}]"
+        _only(x, {"root", "manifest", "package", "reason", "expires", "ruled_by"}, where)
+        reason = _req(x, "reason", str, where).strip()
+        if not reason:
+            raise PolicyError(f"{where}: reason must not be empty")
+        patches.append(
+            PatchException(
+                root=_req(x, "root", str, where),
+                manifest=_norm_rel(_req(x, "manifest", str, where)),
+                package=_req(x, "package", str, where),
+                reason=reason,
+                expires=_date(_req(x, "expires", (str, _dt.date), where), where),
+                ruled_by=_req(x, "ruled_by", str, where),
+            )
+        )
+
+    nat_doc = _load_toml(policy_dir / "native.toml")
+    _only(nat_doc, {"schema", "detect", "allow", "deny"}, "native.toml")
+    detect = nat_doc.get("detect", {})
+    _only(detect, {"build_dependencies", "source_extensions"}, "native.toml [detect]")
+    nat_allow, nat_deny = [], []
+    for kind, out in (("allow", nat_allow), ("deny", nat_deny)):
+        for i, n in enumerate(nat_doc.get(kind, [])):
+            where = f"native.toml {kind}[{i}]"
+            _only(n, {"name", "reason", "versions"}, where)
+            reason = _req(n, "reason", str, where).strip()
+            if not reason:
+                raise PolicyError(f"{where}: reason must not be empty")
+            out.append(
+                NativeRule(
+                    name=_req(n, "name", str, where),
+                    reason=reason,
+                    versions=_str_list(n, "versions", where) if "versions" in n else None,
+                )
+            )
+
+    skip_doc = _load_toml(policy_dir / "skip.toml")
+    _only(skip_doc, {"schema", "skip"}, "skip.toml")
+    skips: list[SkipEntry] = []
+    for i, s in enumerate(skip_doc.get("skip", [])):
+        where = f"skip.toml skip[{i}]"
+        _only(s, {"name", "version", "root", "reason", "expires"}, where)
+        reason = _req(s, "reason", str, where).strip()
+        if not reason:
+            raise PolicyError(f"{where}: reason must not be empty")
+        root = _req(s, "root", str, where)
+        if root not in roots:
+            raise PolicyError(f"{where}: unknown root {root!r}")
+        skips.append(
+            SkipEntry(
+                name=_req(s, "name", str, where),
+                version=_req(s, "version", str, where),
+                root=root,
+                reason=reason,
+                expires=_date(_req(s, "expires", (str, _dt.date), where), where),
+            )
+        )
+
+    return Policy(
+        roots=roots,
+        artifacts=artifacts,
+        foundation=foundation,
+        exceptions=exceptions,
+        patches=patches,
+        native_detect_build_deps=_str_list(detect, "build_dependencies", "native.toml [detect]", default=list(DEFAULT_NATIVE_BUILD_DEPS)),
+        native_source_extensions=_str_list(detect, "source_extensions", "native.toml [detect]", default=[]),
+        native_allow=nat_allow,
+        native_deny=nat_deny,
+        skips=skips,
+        policy_dir=policy_dir,
+    )
+
+
+def _norm_rel(p: str) -> str:
+    p = p.strip().replace("\\", "/").strip("/")
+    return p or "."
+
+
+# --------------------------------------------------------------------------- cargo tree
+
+
+@dataclass
+class Node:
+    name: str
+    version: str
+    source: str | None  # None = crates.io / registry as shown by cargo tree; "path:<abs>" for path; raw otherwise
+    proc_macro: bool
+    features: list[str]
+    depth: int
+    edge: str  # kind of edge from parent: normal | build | dev | root
+    parent: "Node | None" = None
+    scope: str = "runtime"
+    current_kind: str = "normal"
+
+    @property
+    def is_path(self) -> bool:
+        return self.source is not None and self.source.startswith("path:")
+
+    @property
+    def path(self) -> str | None:
+        return self.source[5:] if self.is_path else None
+
+
+_LINE_RE = re.compile(r"^(?P<name>[A-Za-z0-9_\-]+) v(?P<ver>[^\s|]+)(?P<rest>[^|]*)\|(?P<feat>.*)$")
+_GROUP_RE = re.compile(r"\(([^()]*)\)")
+_BRANCHES = ("├── ", "└── ")
+
+
+def parse_tree(text: str) -> list[Node]:
+    """Parse ``cargo tree --prefix indent --no-dedupe --format '{p}|{f}'`` output."""
+    nodes: list[Node] = []
+    stack: list[Node] = []
+    for raw in text.splitlines():
+        if not raw.strip():
+            stack = []
+            continue
+        idx = -1
+        for b in _BRANCHES:
+            k = raw.find(b)
+            if k != -1 and (idx == -1 or k < idx):
+                idx = k
+        stripped = raw.lstrip("│ ")
+        if stripped.startswith("[") and stripped.rstrip().endswith("dependencies]"):
+            col = len(raw) - len(stripped)
+            pdepth = col // 4
+            kind = "build" if "build" in stripped else ("dev" if "dev" in stripped else "normal")
+            if pdepth < len(stack):
+                stack[pdepth].current_kind = kind
+            continue
+        if idx == -1:
+            depth, body = 0, raw.strip()
+        else:
+            depth, body = idx // 4 + 1, raw[idx + 4 :]
+        m = _LINE_RE.match(body.strip())
+        if not m:
+            raise RuntimeError(f"unparseable cargo tree line: {raw!r}")
+        groups = _GROUP_RE.findall(m.group("rest"))
+        proc_macro = "proc-macro" in groups
+        src = None
+        for g in groups:
+            if g in ("proc-macro", "*"):
+                continue
+            src = ("path:" + g) if g.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", g) else g
+        feats = [f for f in m.group("feat").strip().split(",") if f]
+        stack = stack[:depth]
+        parent = stack[depth - 1] if depth > 0 and len(stack) >= depth else None
+        edge = "root" if parent is None else parent.current_kind
+        node = Node(m.group("name"), m.group("ver"), src, proc_macro, feats, depth, edge, parent)
+        # scope of this occurrence
+        if parent is None:
+            node.scope = "runtime"
+        else:
+            ps = parent.scope
+            if parent.proc_macro or edge == "build" or ps in ("build", "proc-macro"):
+                inherited = "build"
+            elif edge == "dev" or ps == "dev":
+                inherited = "dev"
+            else:
+                inherited = "runtime"
+            node.scope = inherited
+        if proc_macro:
+            node.scope = "proc-macro"
+        stack.append(node)
+        nodes.append(node)
+    return nodes
+
+
+class CargoError(Exception):
+    pass
+
+
+def run_cargo_tree(
+    manifest: Path,
+    *,
+    package: str | None = None,
+    workspace: bool = False,
+    edges: str = "normal,build,dev",
+    targets: list[str],
+    features: list[str] | None = None,
+    no_default_features: bool = False,
+    vendor_dir: Path | None = None,
+) -> list[Node]:
+    cmd = ["cargo", "tree", "--manifest-path", str(manifest), "--locked", "--offline"]
+    if workspace:
+        cmd.append("--workspace")
+    if package:
+        cmd += ["-p", package]
+    if no_default_features:
+        cmd.append("--no-default-features")
+    if features:
+        cmd += ["-F", ",".join(features)]
+    cmd += ["-e", edges, "--no-dedupe", "--prefix", "indent", "--format", "{p}|{f}", "--charset", "utf8"]
+    for t in targets:
+        cmd += ["--target", t]
+    if vendor_dir is not None:
+        cmd += [
+            "--config", 'source.crates-io.replace-with="deps-check-vendored"',
+            "--config", f'source.deps-check-vendored.directory="{Path(vendor_dir).as_posix()}"',
+        ]
+    env = dict(os.environ)
+    env["CARGO_TERM_COLOR"] = "never"
+    env["CARGO_NET_OFFLINE"] = "true"
+    # A neutral cwd: the repository's own .cargo/config.toml and rust-toolchain.toml are never loaded.
+    with tempfile.TemporaryDirectory(prefix="deps-check-cwd-") as cwd:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise CargoError(f"{' '.join(cmd[:6])} ... failed ({proc.returncode}): {proc.stderr.strip()[-800:]}")
+    return parse_tree(proc.stdout)
+
+
+# --------------------------------------------------------------------------- lock and sources
+
+
+@dataclass
+class LockPkg:
+    name: str
+    version: str
+    source: str | None
+    checksum: str | None
+
+
+class LockError(Exception):
+    """A Cargo.lock is unreadable or malformed. Reported as a finding (fail closed), never a traceback."""
+
+
+def load_lock(path: Path) -> list[LockPkg]:
+    try:
+        with path.open("rb") as fh:
+            doc = tomllib.load(fh)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        raise LockError(f"unreadable: {exc}") from None
+    pkgs = doc.get("package", [])
+    if not isinstance(pkgs, list):
+        raise LockError("[[package]] must be an array of tables")
+    out = []
+    for i, p in enumerate(pkgs):
+        if not isinstance(p, dict):
+            raise LockError(f"package[{i}] is not a table")
+        name, version = p.get("name"), p.get("version")
+        source, checksum = p.get("source"), p.get("checksum")
+        if not isinstance(name, str) or not isinstance(version, str):
+            raise LockError(f"package[{i}] lacks a string name and version")
+        if source is not None and not isinstance(source, str):
+            raise LockError(f"package[{i}] ({name}@{version}) has a non-string source")
+        if checksum is not None and not isinstance(checksum, str):
+            raise LockError(f"package[{i}] ({name}@{version}) has a non-string checksum")
+        out.append(LockPkg(name, version, source, checksum))
+    return out
+
+
+def cargo_home() -> Path:
+    return Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+
+
+@dataclass
+class CrateSource:
+    manifest: dict
+    has_build_script: bool
+    files: list[str]
+    verified_checksum: bool
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_crate_source(name: str, version: str, checksum: str | None, vendor_dir: Path | None) -> CrateSource | None:
+    """Read a registry crate's manifest and file list from the vendored mirror or the cargo cache.
+
+    The .crate tarball (or the vendored ``.cargo-checksum.json``) is verified against the Cargo.lock checksum.
+    """
+    if vendor_dir is not None:
+        for cand in (Path(vendor_dir) / f"{name}-{version}", Path(vendor_dir) / name):
+            mf = cand / "Cargo.toml"
+            if not mf.is_file():
+                continue
+            try:
+                with mf.open("rb") as fh:
+                    manifest = tomllib.load(fh)
+            except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError):
+                return CrateSource({}, False, [], False)  # unverifiable: reported as checksum-mismatch
+            pkg = manifest.get("package")
+            if not isinstance(pkg, dict) or pkg.get("version") != version:
+                continue
+            ok = False
+            ck = cand / ".cargo-checksum.json"
+            if ck.is_file() and checksum:
+                try:
+                    ck_doc = json.loads(ck.read_text(encoding="utf-8"))
+                    ok = isinstance(ck_doc, dict) and ck_doc.get("package") == checksum
+                except (ValueError, OSError):
+                    ok = False
+            files = sorted(
+                str(p.relative_to(cand)).replace("\\", "/") for p in cand.rglob("*") if p.is_file()
+            )
+            return CrateSource(manifest, _has_build_script(manifest, files, ""), files, ok)
+        return None
+    cache = cargo_home() / "registry" / "cache"
+    if not cache.is_dir():
+        return None
+    for index_dir in sorted(cache.iterdir()):
+        crate = index_dir / f"{name}-{version}.crate"
+        if not crate.is_file():
+            continue
+        ok = checksum is not None and _sha256_file(crate) == checksum
+        prefix = f"{name}-{version}/"
+        try:
+            with tarfile.open(crate, "r:gz") as tf:
+                members = [m for m in tf.getmembers() if m.isfile()]
+                files = sorted(m.name[len(prefix):] for m in members if m.name.startswith(prefix))
+                mf = tf.extractfile(prefix + "Cargo.toml")
+                manifest = tomllib.loads(mf.read().decode("utf-8")) if mf else {}
+        except (tarfile.TarError, KeyError, UnicodeDecodeError, tomllib.TOMLDecodeError, OSError):
+            return CrateSource({}, False, [], False)
+        if not isinstance(manifest.get("package", {}), dict):
+            return CrateSource({}, False, [], False)
+        return CrateSource(manifest, _has_build_script(manifest, files, ""), files, ok)
+    return None
+
+
+def _has_build_script(manifest: dict, files: list[str], _prefix: str) -> bool:
+    build = manifest.get("package", {}).get("build")
+    if build is False:
+        return False
+    if isinstance(build, str):
+        return True
+    return "build.rs" in files
+
+
+def _manifest_build_deps(manifest: dict) -> set[str]:
+    """Non-optional build-dependencies declared by a crate (optional ones show up as resolved build edges if enabled)."""
+    names: set[str] = set()
+
+    def collect(tbl: dict) -> None:
+        for key in ("build-dependencies", "build_dependencies"):
+            deps = tbl.get(key)
+            if not isinstance(deps, dict):
+                continue
+            for dep, spec in deps.items():
+                if isinstance(spec, dict):
+                    if spec.get("optional", False):
+                        continue
+                    names.add(spec.get("package", dep))
+                else:
+                    names.add(dep)
+
+    collect(manifest)
+    targets = manifest.get("target")
+    for tgt in (targets.values() if isinstance(targets, dict) else ()):
+        if isinstance(tgt, dict):
+            collect(tgt)
+    return names
+
+
+# --------------------------------------------------------------------------- semver
+
+
+def compat_class(version: str) -> str:
+    core = version.split("+", 1)[0]
+    parts = core.split("-", 1)[0].split(".")
+    try:
+        major, minor = int(parts[0]), int(parts[1])
+        patch = int(parts[2]) if len(parts) > 2 else 0
+    except (ValueError, IndexError):
+        return version
+    if major > 0:
+        return f"{major}"
+    if minor > 0:
+        return f"0.{minor}"
+    return f"0.0.{patch}"
+
+
+# --------------------------------------------------------------------------- CODEOWNERS
+
+
+def load_codeowners(repo: Path) -> list[tuple[str, list[str]]] | None:
+    for loc in CODEOWNERS_LOCATIONS:
+        p = repo / loc
+        if p.is_file():
+            rules = []
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                parts = line.split()
+                rules.append((parts[0], parts[1:]))
+            return rules
+    return None
+
+
+def _co_segment(seg: str) -> str:
+    """One path segment of a CODEOWNERS pattern: `*` and `?` never cross `/`. `[...]` is not supported by GitHub
+    and is matched literally."""
+    out = []
+    for ch in seg:
+        if ch == "*":
+            out.append("[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(ch))
+    return "".join(out)
+
+
+def _codeowners_regex(pattern: str, *, strict: bool) -> re.Pattern | None:
+    """Compile a GitHub CODEOWNERS pattern to a regex over repository-relative FILE paths.
+
+    Semantics (GitHub docs, gitignore-derived): a leading `/` or any inner `/` anchors the pattern to the repository
+    root; otherwise it matches at any depth. `*` and `?` match within one segment only; only `**` crosses `/`
+    (`**/x` any leading dirs, `a/**/b` zero or more dirs, `a/**` everything inside a). A trailing `/` matches only a
+    directory, and with it everything inside. A pattern naming a directory literally (`/crates/app`) owns the files
+    beneath it.
+
+    GitHub documents one departure from gitignore: `docs/*` owns `docs/a.md` but NOT `docs/sub/b.md`. With
+    ``strict=True`` a wildcard final segment therefore never extends to descendants (the narrow, definite reading).
+    With ``strict=False`` it does (the broad, gitignore reading). The checker uses the strict reading to grant
+    ownership and the broad one to honour an un-owning rule, so any ambiguity fails closed.
+    Returns None for syntax GitHub rejects (`!` negation, an empty pattern), which GitHub skips.
+    """
+    if pattern.startswith("!") or pattern.startswith("\\#"):
+        return None
+    dir_only = pattern.endswith("/")
+    anchored = pattern.startswith("/")
+    body = pattern.strip("/")
+    if not body:
+        return None
+    if "/" in body:
+        anchored = True
+    segs = body.split("/")
+    parts = ["^"] if anchored else ["^(?:[^/]+/)*"]
+    last_wild = False
+    for i, seg in enumerate(segs):
+        last = i == len(segs) - 1
+        if seg == "**":
+            if last:
+                parts.append("[^/].*")  # everything inside (a/** never matches a itself)
+                return re.compile("".join(parts) + "$")
+            parts.append("(?:[^/]+/)*")  # zero or more whole directories, separator included
+            continue
+        if seg == "":
+            return None  # `a//b`
+        parts.append(_co_segment(seg))
+        if not last:
+            parts.append("/")
+        else:
+            last_wild = "*" in seg or "?" in seg
+    if last_wild and strict:
+        tail = "/[^/]+" if dir_only else ""  # a dir-only wildcard: direct files of the matched dirs, nothing deeper
+    else:
+        tail = "/.+" if dir_only else "(?:/.+)?"
+    return re.compile("".join(parts) + tail + "$")
+
+
+def _codeowners_match(pattern: str, path: str, *, strict: bool = True) -> bool:
+    rx = _codeowners_regex(pattern, strict=strict)
+    return rx is not None and rx.match(path.strip("/")) is not None
+
+
+def codeowners_owns(rules: list[tuple[str, list[str]]], path: str) -> bool:
+    """Is the file at ``path`` owned? The last matching rule wins; an ambiguous match fails closed."""
+    for pattern, owners in reversed(rules):
+        if _codeowners_match(pattern, path, strict=True):
+            return bool(owners)
+        if _codeowners_match(pattern, path, strict=False) and not owners:
+            return False  # might un-own this file under the broad reading
+    return False
+
+
+def _codeowners_probes(rel: str) -> list[str]:
+    base = "" if rel in (".", "") else rel.strip("/") + "/"
+    # A direct file and a nested file: a member is covered only if new files at any depth would be owned.
+    return [base + "Cargo.toml", base + "src/deps-check-probe/nested.rs"]
+
+
+def codeowners_covers(rules: list[tuple[str, list[str]]], rel: str, files: list[str] | None = None) -> bool:
+    """A first-party member directory is covered when every file in it (and a direct and a nested probe) is owned."""
+    return all(codeowners_owns(rules, p) for p in [*_codeowners_probes(rel), *(files or [])])
+
+
+# --------------------------------------------------------------------------- findings
+
+
+@dataclass
+class Finding:
+    code: str
+    root: str
+    message: str
+    crate: str = ""
+
+    def as_dict(self) -> dict:
+        return {"code": self.code, "root": self.root, "crate": self.crate, "message": self.message}
+
+
+@dataclass
+class CrateInfo:
+    name: str
+    version: str
+    source: str | None
+    checksum: str | None
+    scopes: set[str] = field(default_factory=set)
+    features: set[str] = field(default_factory=set)
+    priv_features: dict[str, set[str]] = field(default_factory=dict)
+    proc_macro: bool = False
+    direct: bool = False
+    build_dep_names: set[str] = field(default_factory=set)
+    artifacts: set[str] = field(default_factory=set)
+    native_reasons: list[str] = field(default_factory=list)
+    has_build_script: bool | None = None
+    tier: str = ""
+
+
+@dataclass
+class RootResult:
+    root: Root
+    repo: Path
+    crates: dict[tuple[str, str], CrateInfo]
+    paths: dict[str, str]  # abs path -> name
+    artifact_counts: dict[str, dict[str, int]]
+    artifact_closures: dict[str, set[tuple[str, str]]]
+    edges: dict[str, set[str]]
+    findings: list[Finding]
+
+
+def _key(n: Node) -> tuple[str, str]:
+    return (n.name, n.version)
+
+
+def _purl(name: str, version: str) -> str:
+    return f"pkg:cargo/{name}@{version}"
+
+
+# --------------------------------------------------------------------------- static scans
+
+
+def _walk_files(repo: Path, names: set[str]) -> list[Path]:
+    out = []
+    for dirpath, dirnames, filenames in os.walk(repo):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for f in sorted(filenames):
+            # Symlinked files are not read through; _scan_symlinks reports the guarded ones.
+            if f in names and not (Path(dirpath) / f).is_symlink():
+                out.append(Path(dirpath) / f)
+    return out
+
+
+def _scan_symlinks(repo: Path, rid: str) -> list[Finding]:
+    """os.walk does not descend into a symlinked directory, and a symlinked file points outside what is reviewed.
+
+    A symlinked `.cargo` directory, `Cargo.toml`, `Cargo.lock` or `.cargo/config(.toml)` is therefore never scanned
+    through: each is its own fail-closed finding, whatever it points at (or if it dangles)."""
+    out: list[Finding] = []
+    for dirpath, dirnames, filenames in os.walk(repo):
+        d = Path(dirpath)
+        for name in sorted(dirnames):
+            if name in SYMLINK_GUARDED and (d / name).is_symlink():
+                rel = (d / name).relative_to(repo).as_posix()
+                out.append(
+                    Finding("symlink", rid, f"{rel}: symlinked {name} directory is never scanned through; refusing (fail closed)", rel)
+                )
+        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS and not (d / x).is_symlink())
+        for name in sorted(filenames):
+            guarded = name in SYMLINK_GUARDED or (d.name == ".cargo" and name in ("config", "config.toml"))
+            if guarded and (d / name).is_symlink():
+                rel = (d / name).relative_to(repo).as_posix()
+                out.append(Finding("symlink", rid, f"{rel}: symlinked {name} is not scanned; refusing (fail closed)", rel))
+    return out
+
+
+def _member_files(repo: Path, rel_dir: str) -> list[str]:
+    base = repo if rel_dir in (".", "") else repo / rel_dir
+    if not base.is_dir() or base.is_symlink():
+        return []
+    out = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+        for name in sorted(filenames):
+            out.append((Path(dirpath) / name).relative_to(repo).as_posix())
+    return out
+
+
+def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list[Finding]:
+    f: list[Finding] = []
+    rid = root.id
+    f.extend(_scan_symlinks(repo, rid))
+    # Cargo.lock sources (every lock in the repo; a symlinked lock is reported above and not read).
+    for lock in _walk_files(repo, {"Cargo.lock"}):
+        rel = lock.relative_to(repo).as_posix()
+        try:
+            pkgs = load_lock(lock)
+        except LockError as exc:
+            f.append(Finding("lock-unreadable", rid, f"{rel}: {exc}; refusing (fail closed)"))
+            continue
+        for p in pkgs:
+            if p.source is None or p.source in CRATES_IO_SOURCES:
+                continue
+            crate = f"{p.name}@{p.version}"
+            if p.source.startswith("git+"):
+                f.append(Finding("source-git", rid, f"{rel}: {crate} comes from git ({p.source}); crates.io and path only (DEP-5)", crate))
+            else:
+                f.append(Finding("source-registry", rid, f"{rel}: {crate} comes from a non-crates.io registry ({p.source}) (DEP-5)", crate))
+    # Manifests: git/registry dependency specs, path deps outside the first-party list, [patch]/[replace].
+    for mf in _walk_files(repo, {"Cargo.toml"}):
+        rel = mf.relative_to(repo).as_posix()
+        try:
+            with mf.open("rb") as fh:
+                doc = tomllib.load(fh)
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+            f.append(Finding("manifest-unreadable", rid, f"{rel}: {exc}; refusing (fail closed)"))
+            continue
+        for tbl_name, tbl in _dep_tables(doc):
+            for dep, spec in tbl.items():
+                if not isinstance(spec, dict):
+                    continue
+                if "git" in spec:
+                    f.append(Finding("source-git", rid, f"{rel} [{tbl_name}] {dep}: git dependency {spec['git']} (DEP-5)", dep))
+                if "registry" in spec or "registry-index" in spec:
+                    reg = spec.get("registry") or spec.get("registry-index")
+                    f.append(Finding("source-registry", rid, f"{rel} [{tbl_name}] {dep}: registry {reg!r} (DEP-5)", dep))
+                if "path" in spec:
+                    target = (mf.parent / spec["path"]).resolve()
+                    f.extend(_check_path_member(root, repo, target, f"{rel} [{tbl_name}] {dep}"))
+        for key in ("patch", "replace"):
+            if key not in doc:
+                continue
+            entries = doc[key]
+            pkgs = []
+            if key == "patch":
+                for _src, tbl in entries.items():
+                    pkgs.extend(tbl.keys() if isinstance(tbl, dict) else [])
+            else:
+                pkgs = list(entries.keys())
+            for pkg in pkgs or ["<empty>"]:
+                exc = _patch_exception(policy, rid, rel, pkg)
+                if exc is None:
+                    f.append(Finding("patch", rid, f"{rel}: [{key}] overrides {pkg}; not allowed without a T2 patch exception (DEP-1)", pkg))
+                elif exc.expires < today:
+                    f.append(Finding("exception-expired", rid, f"{rel}: [{key}] {pkg} exception expired {exc.expires.isoformat()}", pkg))
+    # .cargo/config(.toml) anywhere in the repo.
+    for cfg in _walk_files(repo, {"config.toml", "config"}):
+        if cfg.parent.name != ".cargo":
+            continue
+        rel = cfg.relative_to(repo).as_posix()
+        try:
+            doc = tomllib.loads(cfg.read_text(encoding="utf-8"))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+            f.append(Finding("cargo-config", rid, f"{rel}: unreadable ({exc}); refusing (fail closed)"))
+            continue
+        for k in FORBIDDEN_CONFIG_KEYS:
+            if k in doc:
+                what = "source replacement" if k == "source" else f"[{k}]"
+                f.append(Finding("cargo-config", rid, f"{rel}: {what} is not allowed in a repository (DEP-1, DEP-5)"))
+    # CODEOWNERS must cover every first-party member.
+    rules = load_codeowners(repo)
+    if rules is None:
+        f.append(Finding("codeowners", rid, "no CODEOWNERS file; first-party members must be CODEOWNERS-protected (DEP-1)"))
+    else:
+        for rel_dir, name in sorted(root.first_party.items()):
+            if not codeowners_covers(rules, rel_dir, _member_files(repo, rel_dir)):
+                f.append(Finding("codeowners", rid, f"first-party member {name} ({rel_dir}) is not covered by CODEOWNERS", name))
+    return f
+
+
+def _dep_tables(doc: dict):
+    for t in DEP_TABLES:
+        if isinstance(doc.get(t), dict):
+            yield t, doc[t]
+    ws = doc.get("workspace")
+    if isinstance(ws, dict) and isinstance(ws.get("dependencies"), dict):
+        yield "workspace.dependencies", ws["dependencies"]
+    for tname, tgt in (doc.get("target") or {}).items():
+        if isinstance(tgt, dict):
+            for t in DEP_TABLES:
+                if isinstance(tgt.get(t), dict):
+                    yield f"target.{tname}.{t}", tgt[t]
+
+
+def _check_path_member(root: Root, repo: Path, target: Path, where: str) -> list[Finding]:
+    try:
+        rel = target.relative_to(repo.resolve()).as_posix() or "."
+    except ValueError:
+        return [Finding("path-outside-repo", root.id, f"{where}: path dependency {target} is outside the repository")]
+    rel = _norm_rel(rel)
+    if rel not in root.first_party:
+        return [
+            Finding(
+                "path-not-first-party",
+                root.id,
+                f"{where}: path crate at {rel} is not on the CODEOWNERS-protected first-party list; vendored code is third party (DEP-1)",
+                rel,
+            )
+        ]
+    return []
+
+
+def _patch_exception(policy: Policy, rid: str, manifest: str, pkg: str) -> PatchException | None:
+    for p in policy.patches:
+        if p.root == rid and p.manifest == manifest and p.package == pkg:
+            return p
+    return None
+
+
+# --------------------------------------------------------------------------- analysis
+
+
+def analyse_root(
+    policy: Policy,
+    root: Root,
+    repo: Path,
+    *,
+    today: _dt.date,
+    vendor_dir: Path | None = None,
+    scan_native_sources: bool = False,
+) -> RootResult:
+    repo = Path(repo).resolve()
+    findings: list[Finding] = scan_static(policy, root, repo, today)
+    manifest = repo / root.manifest
+    lock_path = repo / root.lock
+    crates: dict[tuple[str, str], CrateInfo] = {}
+    paths: dict[str, str] = {}
+    edges: dict[str, set[str]] = {}
+    counts: dict[str, dict[str, int]] = {}
+    closures: dict[str, set[tuple[str, str]]] = {}
+
+    if not lock_path.is_file():
+        findings.append(Finding("lock-missing", root.id, f"{root.lock} is not committed; every root needs a Cargo.lock (DEP-9)"))
+        return RootResult(root, repo, crates, paths, counts, closures, edges, findings)
+    try:
+        lock = load_lock(lock_path)
+    except LockError as exc:
+        findings.append(Finding("lock-unreadable", root.id, f"{root.lock}: {exc}; refusing (fail closed)"))
+        return RootResult(root, repo, crates, paths, counts, closures, edges, _dedupe(findings))
+    lock_index: dict[tuple[str, str], list[LockPkg]] = {}
+    for p in lock:
+        lock_index.setdefault((p.name, p.version), []).append(p)
+
+    def absorb(nodes: list[Node], artifact: Artifact | None) -> None:
+        for n in nodes:
+            if n.parent is not None:
+                edges.setdefault(_ref(n.parent), set()).add(_ref(n))
+            if n.is_path:
+                paths[n.path] = n.name
+                continue
+            k = _key(n)
+            info = crates.get(k)
+            if info is None:
+                lp = _pick_lock(lock_index.get(k, []))
+                info = CrateInfo(n.name, n.version, lp.source if lp else n.source, lp.checksum if lp else None)
+                crates[k] = info
+            info.scopes.add(n.scope)
+            info.features.update(n.features)
+            info.proc_macro = info.proc_macro or n.proc_macro
+            if n.parent is not None and n.parent.is_path:
+                info.direct = True
+            if n.parent is not None and n.edge == "build" and not n.parent.is_path:
+                crates.setdefault(_key(n.parent), CrateInfo(n.parent.name, n.parent.version, None, None)).build_dep_names.add(n.name)
+            if artifact is not None:
+                info.artifacts.add(artifact.id)
+                if artifact.privileged:
+                    info.priv_features.setdefault(artifact.id, set()).update(n.features)
+
+    # Workspace coverage: every member, every scope, every counted target.
+    try:
+        absorb(run_cargo_tree(manifest, workspace=True, targets=root.targets, vendor_dir=vendor_dir), None)
+    except (CargoError, RuntimeError) as exc:
+        findings.append(Finding("cargo-tree-failed", root.id, f"workspace closure unresolvable offline/locked: {exc}"))
+    # Per-artifact budgets: the release closure (normal + build edges, proc-macros included), per target.
+    for art in [a for a in policy.artifacts if a.root == root.id]:
+        per_target: dict[str, int] = {}
+        union: set[tuple[str, str]] = set()
+        for tgt in root.targets:
+            try:
+                nodes = run_cargo_tree(
+                    manifest,
+                    package=art.package,
+                    edges="normal,build",
+                    targets=[tgt],
+                    features=art.features,
+                    no_default_features=art.no_default_features,
+                    vendor_dir=vendor_dir,
+                )
+            except (CargoError, RuntimeError) as exc:
+                findings.append(Finding("cargo-tree-failed", root.id, f"artifact {art.id} ({tgt}): {exc}"))
+                continue
+            absorb(nodes, art)
+            third = {_key(n) for n in nodes if not n.is_path}
+            per_target[tgt] = len(third)
+            union |= third
+        counts[art.id] = per_target
+        closures[art.id] = union
+        worst = max(per_target.values(), default=0)
+        if per_target and worst > art.ceiling:
+            tgt = max(per_target, key=per_target.get)
+            findings.append(
+                Finding(
+                    "budget-exceeded",
+                    root.id,
+                    f"artifact {art.id}: {worst} third-party crates on {tgt} exceeds ceiling {art.ceiling} (DEP-8)",
+                    art.id,
+                )
+            )
+
+    # Path packages in the resolved graph must be first-party members.
+    for abs_path, name in sorted(paths.items()):
+        findings.extend(_check_path_member(root, repo, Path(abs_path).resolve(), f"resolved package {name}"))
+
+    # Per-crate policy.
+    for k in sorted(crates):
+        info = crates[k]
+        crate = f"{info.name}@{info.version}"
+        if info.checksum is None and info.source in (None, *CRATES_IO_SOURCES):
+            if not lock_index.get(k):
+                findings.append(Finding("lock-mismatch", root.id, f"{crate} resolved by cargo tree but absent from {root.lock}", crate))
+        src = read_crate_source(info.name, info.version, info.checksum, vendor_dir) if info.source in CRATES_IO_SOURCES else None
+        if info.source in CRATES_IO_SOURCES:
+            if src is None:
+                findings.append(Finding("source-unavailable", root.id, f"{crate}: crate source not in the offline cache or vendored mirror; cannot verify (fail closed)", crate))
+            elif not src.verified_checksum:
+                findings.append(Finding("checksum-mismatch", root.id, f"{crate}: cached/vendored source does not match the Cargo.lock checksum", crate))
+        if src is not None:
+            info.has_build_script = src.has_build_script
+            info.build_dep_names |= _manifest_build_deps(src.manifest)
+        _detect_native(policy, info, src, scan_native_sources)
+        _check_crate(policy, root, info, findings, today)
+
+    _check_duplicates(policy, root, crates, findings, today)
+    for s in policy.skips:
+        if s.root == root.id and s.expires < today:
+            findings.append(Finding("skip-expired", root.id, f"skip.toml {s.name}@{s.version} expired {s.expires.isoformat()} (DEP-4)", f"{s.name}@{s.version}"))
+    for x in policy.exceptions:
+        if x.root == root.id and x.expires < today:
+            findings.append(Finding("exception-expired", root.id, f"exceptions.toml {x.name}@{x.version} expired {x.expires.isoformat()} (DEP-2)", f"{x.name}@{x.version}"))
+    for p in policy.patches:
+        if p.root == root.id and p.expires < today:
+            findings.append(Finding("exception-expired", root.id, f"exceptions.toml patch {p.package} in {p.manifest} expired {p.expires.isoformat()}", p.package))
+    findings = _dedupe(findings)
+    return RootResult(root, repo, crates, paths, counts, closures, edges, findings)
+
+
+def _ref(n: Node) -> str:
+    return f"path:{n.name}@{n.version}" if n.is_path else _purl(n.name, n.version)
+
+
+def _pick_lock(cands: list[LockPkg]) -> LockPkg | None:
+    if not cands:
+        return None
+    for c in cands:
+        if c.source in CRATES_IO_SOURCES:
+            return c
+    return cands[0]
+
+
+def _native_match(rules: list[NativeRule], name: str, version: str) -> NativeRule | None:
+    for r in rules:
+        if fnmatch.fnmatchcase(name, r.name) and (r.versions is None or version in r.versions):
+            return r
+    return None
+
+
+def _detect_native(policy: Policy, info: CrateInfo, src: CrateSource | None, scan_sources: bool) -> None:
+    reasons = []
+    if info.name.endswith("-sys") or info.name.endswith("_sys"):
+        reasons.append("*-sys name")
+    if src is not None and src.manifest.get("package", {}).get("links"):
+        reasons.append(f"links = {src.manifest['package']['links']!r}")
+    hits = sorted(set(policy.native_detect_build_deps) & info.build_dep_names)
+    if hits:
+        reasons.append("build-dependency on " + ", ".join(hits))
+    if scan_sources and src is not None and policy.native_source_extensions:
+        exts = tuple(policy.native_source_extensions)
+        native_files = [f for f in src.files if f.endswith(exts)]
+        if native_files:
+            reasons.append(f"{len(native_files)} C/asm/prebuilt file(s), e.g. {native_files[0]}")
+    info.native_reasons = reasons
+
+
+def _check_crate(policy: Policy, root: Root, info: CrateInfo, findings: list[Finding], today: _dt.date) -> None:
+    crate = f"{info.name}@{info.version}"
+    rid = root.id
+    if info.source is not None and info.source not in CRATES_IO_SOURCES:
+        code = "source-git" if info.source.startswith("git+") else "source-registry"
+        findings.append(Finding(code, rid, f"{crate}: resolved from {info.source} (DEP-5)", crate))
+    denied = _native_match(policy.native_deny, info.name, info.version)
+    if denied is not None:
+        findings.append(Finding("native-denied", rid, f"{crate}: denied by native.toml ({denied.reason})", crate))
+    if info.native_reasons and denied is None and _native_match(policy.native_allow, info.name, info.version) is None:
+        findings.append(
+            Finding("native-unruled", rid, f"{crate}: native code ({'; '.join(info.native_reasons)}) with no native.toml ruling (DEP-2 T3)", crate)
+        )
+
+    entry = policy.foundation.get((info.name, info.version))
+    exc = next(
+        (x for x in policy.exceptions if x.root == rid and x.name == info.name and x.version == info.version), None
+    )
+    scopes = sorted(info.scopes)
+    if entry is None and exc is None:
+        findings.append(
+            Finding(
+                "unlisted",
+                rid,
+                f"{crate} ({', '.join(scopes)} scope) is not on the Foundation list and has no exception (DEP-1 default deny)",
+                crate,
+            )
+        )
+        info.tier = "unlisted"
+        return
+    listed_checksum = entry.checksum if entry is not None else exc.checksum
+    if info.checksum != listed_checksum:
+        findings.append(
+            Finding("checksum-mismatch", rid, f"{crate}: Cargo.lock checksum {info.checksum} != listed {listed_checksum} (DEP-1 key is name + version + checksum)", crate)
+        )
+    allowed_scopes = set(entry.scopes if entry is not None else exc.scopes)
+    if entry is not None and exc is not None:
+        allowed_scopes |= set(exc.scopes)
+    extra = sorted(info.scopes - allowed_scopes)
+    if extra:
+        findings.append(
+            Finding("scope-unlisted", rid, f"{crate} is used in {', '.join(extra)} scope but listed only for {sorted(allowed_scopes)} (DEP-1, DEP-6)", crate)
+        )
+    declared_bs = (entry.build_script if entry is not None else False) or (exc.build_script if exc is not None else False)
+    if info.has_build_script and not declared_bs:
+        findings.append(Finding("build-script-unlisted", rid, f"{crate} has a build script that is not listed (build_script = true) (DEP-6)", crate))
+    if entry is None and exc is not None:
+        if exc.expires < today:
+            pass  # reported once per root
+        stray = sorted(info.artifacts - set(exc.artifacts))
+        if stray:
+            findings.append(
+                Finding("exception-scope", rid, f"{crate}: T2 exception covers {exc.artifacts} but the crate is also in {stray}", crate)
+            )
+    # Features for privileged roles.
+    if info.priv_features:
+        allowed = entry.allowed_features if entry is not None else exc.allowed_features
+        for art_id, feats in sorted(info.priv_features.items()):
+            if allowed is None:
+                findings.append(
+                    Finding("features-unruled", rid, f"{crate} is in privileged artifact {art_id} but its entry has no allowed_features (DEP-1)", crate)
+                )
+                continue
+            extra_f = sorted(feats - set(allowed))
+            if extra_f:
+                findings.append(
+                    Finding("features-unlisted", rid, f"{crate} in privileged artifact {art_id} enables unlisted feature(s) {extra_f} (DEP-7)", crate)
+                )
+    info.tier = "T3" if info.native_reasons else ("T1" if entry is not None else "T2")
+
+
+def _check_duplicates(policy: Policy, root: Root, crates: dict, findings: list[Finding], today: _dt.date) -> None:
+    by_name: dict[str, list[CrateInfo]] = {}
+    for info in crates.values():
+        by_name.setdefault(info.name, []).append(info)
+    skips = {(s.name, s.version): s for s in policy.skips if s.root == root.id}
+    for name, infos in sorted(by_name.items()):
+        if len(infos) < 2:
+            continue
+        classes: dict[str, list[str]] = {}
+        for i in infos:
+            classes.setdefault(compat_class(i.version), []).append(i.version)
+        for cls, vers in sorted(classes.items()):
+            if len(vers) > 1:
+                findings.append(
+                    Finding("patch-skew", root.id, f"{name}: semver-compatible versions {sorted(vers)} in one lock; run cargo update (DEP-4)", name)
+                )
+        if len({compat_class(i.version) for i in infos}) < 2:
+            continue
+        direct = sorted(i.version for i in infos if i.direct)
+        if direct:
+            # DEP-4: a direct crate has exactly one semver-incompatible version per shipping lock; no skip can hide it.
+            findings.append(
+                Finding(
+                    "duplicate-direct",
+                    root.id,
+                    f"{name}: direct dependency at {direct} but the lock also carries {sorted(i.version for i in infos if not i.direct)}; "
+                    "direct crates are single-version per shipping lock (DEP-4)",
+                    name,
+                )
+            )
+            continue
+        remaining = [i for i in infos if (i.name, i.version) not in skips]
+        rem_classes = {compat_class(i.version) for i in remaining}
+        if len(rem_classes) > 1:
+            vers = sorted(i.version for i in infos)
+            findings.append(
+                Finding("duplicate-version", root.id, f"{name}: semver-incompatible versions {vers} and no dated skip.toml entry (DEP-4)", name)
+            )
+
+
+def _dedupe(findings: list[Finding]) -> list[Finding]:
+    seen, out = set(), []
+    for f in findings:
+        k = (f.code, f.root, f.message)
+        if k not in seen:
+            seen.add(k)
+            out.append(f)
+    return out
+
+
+# --------------------------------------------------------------------------- generate-deny
+
+
+def render_deny(policy: Policy) -> str:
+    targets = sorted({t for r in policy.roots.values() for t in r.targets})
+    first_party = sorted({n for r in policy.roots.values() for n in r.first_party.values()})
+    allow = {}
+    for e in policy.foundation.values():
+        allow[(e.name, e.version)] = "T1 Foundation"
+    for x in policy.exceptions:
+        allow.setdefault((x.name, x.version), f"T2 exception, expires {x.expires.isoformat()}")
+    build_scripts = sorted(
+        {(e.name, e.version) for e in policy.foundation.values() if e.build_script}
+        | {(x.name, x.version) for x in policy.exceptions if x.build_script}
+    )
+    lines = [
+        "# GENERATED by `python3 checker/deps_check.py generate-deny`. Do not edit by hand:",
+        "# edit policy/*.toml and regenerate. CI fails if this file drifts (--check).",
+        "# Target: cargo-deny 0.20.2. Run: cargo deny --config <this file> check bans sources",
+        "",
+        "[graph]",
+        "targets = [",
+        *[f'    "{t}",' for t in targets],
+        "]",
+        "all-features = false",
+        "no-default-features = false",
+        "",
+        "[bans]",
+        'multiple-versions = "deny"',
+        'wildcards = "deny"',
+        "allow-wildcard-paths = true",
+        'highlight = "all"',
+        "# DEP-1 default deny: only these crates (name@exact-version) may appear.",
+        "# Checksums and per-artifact scoping are enforced by the checker, not by cargo-deny.",
+        "allow = [",
+    ]
+    for name in first_party:
+        lines.append(f'    {{ crate = "{name}", reason = "T0 first-party (CODEOWNERS)" }},')
+    # cargo-deny refuses a crate spec in both `allow` and `skip`, so a name on the skip list is allowed by name here;
+    # its exact versions and checksums are still enforced by the checker.
+    skipped_names = {s.name for s in policy.skips}
+    by_name: dict[str, list[str]] = {}
+    for (name, ver) in allow:
+        by_name.setdefault(name, []).append(ver)
+    for name in sorted(by_name):
+        vers = sorted(by_name[name])
+        if name in skipped_names:
+            lines.append(f'    {{ crate = "{name}", reason = "listed versions {", ".join(vers)} (skip-listed name; exact versions enforced by the checker)" }},')
+            continue
+        for ver in vers:
+            lines.append(f'    {{ crate = "{name}@{ver}", reason = "{allow[(name, ver)]}" }},')
+    lines.append("]")
+    lines.append("deny = [")
+    for r in sorted(policy.native_deny, key=lambda r: r.name):
+        if any(ch in r.name for ch in "*?["):
+            lines.append(f"    # native.toml denies the pattern {r.name!r} ({_esc(r.reason)}); enforced by the checker")
+            continue
+        lines.append(f'    {{ crate = "{r.name}", reason = "{_esc(r.reason)}" }},')
+    lines.append("]")
+    lines.append("# DEP-4: dated skip list for transitive semver duplicates (expiry enforced by the checker).")
+    lines.append("skip = [")
+    grouped: dict[tuple[str, str], list[SkipEntry]] = {}
+    for s in policy.skips:
+        grouped.setdefault((s.name, s.version), []).append(s)
+    for (name, ver), entries in sorted(grouped.items()):
+        where = "; ".join(f"{s.root} until {s.expires.isoformat()}" for s in sorted(entries, key=lambda s: s.root))
+        lines.append(f'    {{ crate = "{name}@{ver}", reason = "{_esc(entries[0].reason)} ({where})" }},')
+    lines.append("]")
+    lines += [
+        "",
+        "[bans.build]",
+        "# DEP-6: build-time code is third party; only listed build scripts may run.",
+        "allow-build-scripts = [",
+        *[f'    {{ crate = "{n}@{v}" }},' for n, v in build_scripts],
+        "]",
+        'executables = "deny"',
+        "include-workspace = false",
+        "# include-dependencies = true overflows cargo-deny 0.20.2's stack on the benixos graph (2026-12-17); the",
+        "# checker enforces the build scope of every build-script dependency instead (scopes = [\"build\"]).",
+        "include-dependencies = false",
+        "",
+        "[sources]",
+        "# DEP-5: crates.io and path only. No git, no private registry.",
+        'unknown-registry = "deny"',
+        'unknown-git = "deny"',
+        f'allow-registry = ["{CRATES_IO_INDEX}"]',
+        "allow-git = []",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _esc(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+# --------------------------------------------------------------------------- BOM
+
+
+def render_bom(result: RootResult, artifact: str | None) -> dict:
+    root = result.root
+    if artifact is not None:
+        keys = result.artifact_closures.get(artifact)
+        if keys is None:
+            raise PolicyError(f"unknown artifact {artifact!r} for root {root.id!r}")
+        subject = artifact
+    else:
+        keys = set(result.crates)
+        subject = root.id
+    components = []
+    for abs_path, name in sorted(result.paths.items(), key=lambda kv: kv[1]):
+        try:
+            rel = Path(abs_path).resolve().relative_to(result.repo).as_posix() or "."
+        except ValueError:
+            rel = "<outside repository>"
+        components.append(
+            {
+                "type": "library",
+                "bom-ref": f"path:{name}",
+                "name": name,
+                "scope": "required",
+                "properties": [
+                    {"name": "benixos:tier", "value": "T0"},
+                    {"name": "benixos:source", "value": f"path:{rel}"},
+                ],
+            }
+        )
+    for k in sorted(keys):
+        info = result.crates[k]
+        comp = {
+            "type": "library",
+            "bom-ref": _purl(info.name, info.version),
+            "name": info.name,
+            "version": info.version,
+            "purl": _purl(info.name, info.version),
+            "scope": "required" if "runtime" in info.scopes else "optional",
+            "properties": [
+                {"name": "benixos:tier", "value": info.tier or "unlisted"},
+                {"name": "benixos:scopes", "value": ",".join(sorted(info.scopes))},
+                {"name": "benixos:source", "value": info.source or "unknown"},
+            ],
+        }
+        if info.checksum:
+            comp["hashes"] = [{"alg": "SHA-256", "content": info.checksum}]
+            comp["properties"].append({"name": "benixos:cargo-lock-checksum", "value": info.checksum})
+        if info.native_reasons:
+            comp["properties"].append({"name": "benixos:native", "value": "; ".join(info.native_reasons)})
+        components.append(comp)
+    refs = {c["bom-ref"] for c in components}
+    deps = []
+    for src in sorted(result.edges):
+        s = src if not src.startswith("path:") else "path:" + src[5:].rsplit("@", 1)[0]
+        targets = sorted(
+            {(t if not t.startswith("path:") else "path:" + t[5:].rsplit("@", 1)[0]) for t in result.edges[src]} & refs
+        )
+        if s in refs:
+            deps.append({"ref": s, "dependsOn": targets})
+    body = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "tools": {"components": [{"type": "application", "name": TOOL_NAME, "version": TOOL_VERSION}]},
+            "component": {"type": "application", "bom-ref": f"benixos:{subject}", "name": subject},
+            "properties": [
+                {"name": "benixos:root", "value": root.id},
+                {"name": "benixos:repo", "value": root.repo},
+                {"name": "benixos:targets", "value": ",".join(root.targets)},
+            ],
+        },
+        "components": components,
+        "dependencies": deps,
+    }
+    sde = os.environ.get("SOURCE_DATE_EPOCH")
+    if sde and sde.isdigit():
+        body["metadata"]["timestamp"] = _dt.datetime.fromtimestamp(int(sde), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    body = {"bomFormat": body.pop("bomFormat"), "specVersion": body.pop("specVersion"),
+            "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, 'deps-check:' + digest)}", **body}
+    return body
+
+
+# --------------------------------------------------------------------------- CLI helpers
+
+
+def _today(arg: str | None) -> _dt.date:
+    if arg:
+        return _dt.date.fromisoformat(arg)
+    env = os.environ.get("DEPS_CHECK_TODAY")
+    if env:
+        return _dt.date.fromisoformat(env)
+    return _dt.datetime.now(_dt.timezone.utc).date()
+
+
+def _resolve_targets(policy: Policy, args) -> list[tuple[Root, Path]]:
+    if getattr(args, "all", False):
+        base = Path(os.path.expanduser(args.src_root))
+        out = []
+        for r in policy.roots.values():
+            out.append((r, base / r.repo))
+        return out
+    if not args.repo:
+        raise PolicyError("give --repo PATH (with --root ID) or --all")
+    repo = Path(args.repo).resolve()
+    if args.root:
+        if args.root not in policy.roots:
+            raise PolicyError(f"unknown root {args.root!r}; known: {sorted(policy.roots)}")
+        return [(policy.roots[args.root], repo)]
+    # Infer from the git remote, then from the directory name.
+    remote = ""
+    try:
+        remote = subprocess.run(
+            ["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+    except OSError:
+        pass
+    for r in policy.roots.values():
+        if remote.rstrip("/").removesuffix(".git").endswith(r.repo):
+            return [(r, repo)]
+    for r in policy.roots.values():
+        if repo.name == r.repo.rsplit("/", 1)[-1]:
+            return [(r, repo)]
+    raise PolicyError(f"cannot infer the root for {repo}; pass --root (known: {sorted(policy.roots)})")
+
+
+def _vendor(args) -> Path | None:
+    return Path(args.vendor_dir).resolve() if getattr(args, "vendor_dir", None) else None
+
+
+def cmd_check(policy: Policy, args) -> int:
+    today = _today(args.today)
+    all_findings: list[Finding] = []
+    report = []
+    for root, repo in _resolve_targets(policy, args):
+        if not repo.is_dir():
+            f = Finding("repo-missing", root.id, f"{repo} does not exist")
+            all_findings.append(f)
+            report.append({"root": root.id, "repo": str(repo), "findings": [f.as_dict()]})
+            continue
+        res = analyse_root(policy, root, repo, today=today, vendor_dir=_vendor(args), scan_native_sources=args.scan_native_sources)
+        all_findings.extend(res.findings)
+        report.append(
+            {
+                "root": root.id,
+                "repo": str(repo),
+                "third_party_crates": len(res.crates),
+                "artifacts": {a: {"per_target": c, "max": max(c.values(), default=0)} for a, c in res.artifact_counts.items()},
+                "findings": [f.as_dict() for f in res.findings],
+            }
+        )
+        if not args.json:
+            print(f"== root {root.id} ({repo})")
+            print(f"   third-party crates (all scopes, counted targets): {len(res.crates)}")
+            for a, c in res.artifact_counts.items():
+                ceiling = next(x.ceiling for x in policy.artifacts if x.id == a)
+                print(f"   artifact {a}: max {max(c.values(), default=0)} / ceiling {ceiling}  {c}")
+            for f in res.findings:
+                print(f"   {'VIOLATION' if args.mode == 'strict' else 'advisory'} [{f.code}] {f.message}")
+    if args.json:
+        print(json.dumps({"mode": args.mode, "today": today.isoformat(), "roots": report}, indent=2, sort_keys=True))
+    else:
+        print(f"{len(all_findings)} finding(s); mode {args.mode}")
+    if all_findings and args.mode == "strict":
+        return EXIT_VIOLATIONS
+    return EXIT_OK
+
+
+def cmd_census(policy: Policy, args) -> int:
+    today = _today(args.today)
+    out = []
+    for root, repo in _resolve_targets(policy, args):
+        res = analyse_root(policy, root, repo, today=today, vendor_dir=_vendor(args), scan_native_sources=True)
+        by_scope = {s: sum(1 for c in res.crates.values() if s in c.scopes) for s in SCOPES}
+        dups = {}
+        for c in res.crates.values():
+            dups.setdefault(c.name, set()).add(c.version)
+        entry = {
+            "root": root.id,
+            "repo": str(repo),
+            "third_party_crates_all_scopes": len(res.crates),
+            "by_scope": by_scope,
+            "artifacts": {a: {"per_target": c, "max": max(c.values(), default=0)} for a, c in res.artifact_counts.items()},
+            "duplicates": {n: sorted(v) for n, v in sorted(dups.items()) if len(v) > 1},
+            "native": {f"{c.name}@{c.version}": c.native_reasons for c in sorted(res.crates.values(), key=lambda c: (c.name, c.version)) if c.native_reasons},
+            "build_scripts": sorted(f"{c.name}@{c.version}" for c in res.crates.values() if c.has_build_script),
+            "proc_macros": sorted(f"{c.name}@{c.version}" for c in res.crates.values() if c.proc_macro),
+            "first_party_paths": sorted(res.paths.values()),
+        }
+        if args.emit_foundation:
+            entry["foundation_seed"] = [
+                {
+                    "name": c.name,
+                    "version": c.version,
+                    "checksum": c.checksum,
+                    "scopes": sorted(c.scopes),
+                    "build_script": bool(c.has_build_script),
+                    "privileged_features": sorted(set().union(*c.priv_features.values())) if c.priv_features else None,
+                    "artifacts": sorted(c.artifacts),
+                    "direct": c.direct,
+                }
+                for c in sorted(res.crates.values(), key=lambda c: (c.name, c.version))
+            ]
+        out.append(entry)
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        for e in out:
+            print(f"== {e['root']}: {e['third_party_crates_all_scopes']} third-party crates, all scopes; by scope {e['by_scope']}")
+            for a, c in e["artifacts"].items():
+                print(f"   {a}: {c['per_target']}")
+            print(f"   duplicates: {e['duplicates']}")
+            print(f"   native: {e['native']}")
+            print(f"   build scripts: {len(e['build_scripts'])}; proc-macros: {len(e['proc_macros'])}")
+    return EXIT_OK
+
+
+def cmd_generate_deny(policy: Policy, args) -> int:
+    text = render_deny(policy)
+    out = Path(args.output)
+    if args.check:
+        current = out.read_text(encoding="utf-8") if out.is_file() else ""
+        if current != text:
+            sys.stdout.writelines(
+                difflib.unified_diff(current.splitlines(True), text.splitlines(True), str(out), "generated")
+            )
+            print(f"\n{out} has drifted from policy/; run generate-deny and commit", file=sys.stderr)
+            return EXIT_VIOLATIONS
+        print(f"{out} is up to date")
+        return EXIT_OK
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    print(f"wrote {out}")
+    return EXIT_OK
+
+
+def cmd_bom(policy: Policy, args) -> int:
+    today = _today(args.today)
+    targets = _resolve_targets(policy, args)
+    if len(targets) != 1:
+        raise PolicyError("bom takes exactly one root")
+    root, repo = targets[0]
+    res = analyse_root(policy, root, repo, today=today, vendor_dir=_vendor(args))
+    bom = render_bom(res, args.artifact)
+    text = json.dumps(bom, indent=2, sort_keys=False) + "\n"
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    blocking = [f for f in res.findings if f.code in ("cargo-tree-failed", "lock-missing")]
+    return EXIT_VIOLATIONS if blocking else EXIT_OK
+
+
+def _git(top: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True)
+
+
+def _old_budgets(text: str, where: str) -> dict[str, dict]:
+    """Parse the base ref's budgets.toml. Anything malformed is a policy error: the ratchet never guesses."""
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PolicyError(f"{where}: unparseable ({exc}); cannot ratchet (fail closed)") from None
+    arts = doc.get("artifact", [])
+    if not isinstance(arts, list):
+        raise PolicyError(f"{where}: [[artifact]] must be an array of tables")
+    old: dict[str, dict] = {}
+    for i, a in enumerate(arts):
+        w = f"{where} artifact[{i}]"
+        if not isinstance(a, dict):
+            raise PolicyError(f"{w}: not a table")
+        aid = _req(a, "id", str, w)
+        if aid in old:
+            raise PolicyError(f"{w}: duplicate artifact id {aid!r}")
+        old[aid] = {
+            "ceiling": _req(a, "ceiling", int, w),
+            "privileged": _bool(a, "privileged", w),
+            "root": _req(a, "root", str, w),
+            "package": _req(a, "package", str, w),
+        }
+    return old
+
+
+def cmd_ratchet(policy: Policy, args) -> int:
+    """DEP-8: budgets only ratchet down against ``--base``. Fails closed on anything it cannot prove."""
+    budgets = (policy.policy_dir / "budgets.toml").resolve()
+    proc = _git(budgets.parent, "rev-parse", "--show-toplevel")
+    if proc.returncode != 0:
+        raise PolicyError(f"{budgets} is not inside a git work tree; cannot ratchet (fail closed)")
+    top = Path(proc.stdout.strip()).resolve()
+    rel = budgets.relative_to(top).as_posix()
+    base = args.base or ""
+    if not base.strip() or base.startswith("-"):
+        raise PolicyError(f"--base {base!r} is not a git ref; cannot ratchet (fail closed)")
+    proc = _git(top, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}")
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise PolicyError(f"--base {base!r} does not resolve to a commit; cannot ratchet (fail closed)")
+    sha = proc.stdout.strip()
+    # Only a budgets.toml that is genuinely absent at a valid commit passes without a comparison.
+    proc = _git(top, "ls-tree", "-z", "--name-only", sha, "--", rel)
+    if proc.returncode != 0:
+        raise PolicyError(f"git ls-tree {sha} -- {rel} failed: {proc.stderr.strip()}; cannot ratchet (fail closed)")
+    if not proc.stdout.strip("\0"):
+        print(f"ratchet vs {base} ({sha[:12]}): {rel} does not exist there; nothing to ratchet against")
+        return EXIT_OK
+    proc = _git(top, "show", f"{sha}:{rel}")
+    if proc.returncode != 0:
+        raise PolicyError(f"git show {sha}:{rel} failed: {proc.stderr.strip()}; cannot ratchet (fail closed)")
+    old = _old_budgets(proc.stdout, f"{rel}@{sha[:12]}")
+
+    problems: list[str] = []
+    new_ids = {a.id for a in policy.artifacts}
+    for oid in sorted(set(old) - new_ids):
+        problems.append(f"{oid} was removed or renamed; an artifact id may never leave budgets.toml (DEP-8)")
+    for a in policy.artifacts:
+        o = old.get(a.id)
+        if o is None:
+            if not a.ruled_by:
+                problems.append(f"{a.id} is new against {base} and carries no ruled_by; a new budget needs an explicit ruling (DEP-8)")
+            continue
+        if a.ceiling > o["ceiling"]:
+            problems.append(f"{a.id} ceiling raised {o['ceiling']} -> {a.ceiling} (DEP-8: only ever lowered)")
+        if o["privileged"] and not a.privileged:
+            problems.append(f"{a.id} privileged changed true -> false; privilege is never dropped by a budget edit (DEP-7, DEP-8)")
+        if (a.root, a.package) != (o["root"], o["package"]):
+            problems.append(
+                f"{a.id} now measures {a.root}/{a.package} instead of {o['root']}/{o['package']}; that is a rename (DEP-8)"
+            )
+    for p in problems:
+        print(f"ratchet: {p}")
+    print(f"ratchet vs {base} ({sha[:12]}): {'FAIL' if problems else 'ok'}")
+    return EXIT_VIOLATIONS if problems else EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="deps_check.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--policy-dir", default=str(DEFAULT_POLICY_DIR), help="directory holding the policy TOML files")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def repo_args(sp, allow_all=True):
+        sp.add_argument("--repo", help="path to a checkout of a root repository")
+        sp.add_argument("--root", help="root id from roots.toml (inferred from the origin remote if omitted)")
+        if allow_all:
+            sp.add_argument("--all", action="store_true", help="every root in roots.toml under --src-root")
+            sp.add_argument("--src-root", default="~/src/github.com", help="parent of <org>/<repo> checkouts for --all")
+        sp.add_argument("--vendor-dir", help="resolve crates.io from this vendored mirror (cargo vendor layout)")
+        sp.add_argument("--today", help="override today's date (YYYY-MM-DD) for expiry checks")
+
+    c = sub.add_parser("check", help="enforce the policy")
+    repo_args(c)
+    c.add_argument("--mode", choices=("advisory", "strict"), default="advisory")
+    c.add_argument("--json", action="store_true")
+    c.add_argument("--scan-native-sources", action="store_true", help="also flag crates shipping C/asm/prebuilt files")
+
+    ce = sub.add_parser("census", help="measure closures")
+    repo_args(ce)
+    ce.add_argument("--json", action="store_true")
+    ce.add_argument("--emit-foundation", action="store_true", help="include a per-crate seed for the Foundation list")
+
+    g = sub.add_parser("generate-deny", help="write deny/deny.toml")
+    g.add_argument("--output", default=str(DEFAULT_DENY_PATH))
+    g.add_argument("--check", action="store_true", help="fail if the file differs from what the policy generates")
+
+    b = sub.add_parser("bom", help="CycloneDX 1.5 JSON BOM")
+    repo_args(b, allow_all=False)
+    b.add_argument("--artifact", help="artifact id from budgets.toml (default: whole root)")
+    b.add_argument("--output", "-o")
+
+    r = sub.add_parser(
+        "ratchet",
+        help="fail if, against a git ref, a ceiling rose, an artifact id was removed or added without ruled_by, "
+        "or privileged went true -> false (an unresolvable ref fails closed)",
+    )
+    r.add_argument("--base", default="origin/main")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        policy = load_policy(Path(args.policy_dir))
+        return {
+            "check": cmd_check,
+            "census": cmd_census,
+            "generate-deny": cmd_generate_deny,
+            "bom": cmd_bom,
+            "ratchet": cmd_ratchet,
+        }[args.cmd](policy, args)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        # Last line of defence: an unreadable or malformed input is a clean refusal, never a traceback.
+        print(f"error: {type(exc).__name__}: {exc}; refusing (fail closed)", file=sys.stderr)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())
