@@ -807,20 +807,23 @@ class Units(unittest.TestCase):
         self.assertFalse(owns([("!/crates/", ["@a"])], "crates/benix/src/lib.rs"))
 
     def test_budget_types_are_not_coerced(self) -> None:
+        import re
+
         good = (REPO_ROOT / "policy" / "budgets.toml").read_text()
         cases = [
-            ("privileged = true", 'privileged = "false"'),
-            ("privileged = true", "privileged = 1"),
-            ("ceiling = 29", "ceiling = true"),
-            ("baseline = 29", "baseline = true"),
-            ("ceiling = 29", 'ceiling = "29"'),
+            (r"privileged = true", 'privileged = "false"'),
+            (r"privileged = true", "privileged = 1"),
+            (r"ceiling = \d+", "ceiling = true"),
+            (r"baseline = \d+", "baseline = true"),
+            (r"ceiling = \d+", 'ceiling = "29"'),
         ]
-        for old, new in cases:
+        for pat, new in cases:
             with tempfile.TemporaryDirectory() as d:
                 pol = Path(d) / "policy"
                 shutil.copytree(REPO_ROOT / "policy", pol)
-                self.assertIn(old, good)
-                (pol / "budgets.toml").write_text(good.replace(old, new, 1))
+                mutated, n = re.subn(pat, new, good, count=1)
+                self.assertEqual(n, 1, msg=f"pattern {pat!r} not found in budgets.toml")
+                (pol / "budgets.toml").write_text(mutated)
                 with self.assertRaises(deps_check.PolicyError, msg=new):
                     deps_check.load_policy(pol)
 

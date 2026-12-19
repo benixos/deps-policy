@@ -26,6 +26,7 @@ allow = [
     { crate = "benix-kit-manifest", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-kit-service", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-lab", reason = "T0 first-party (CODEOWNERS)" },
+    { crate = "benix-lock", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-native", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-runtime", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-serve", reason = "T0 first-party (CODEOWNERS)" },
@@ -69,7 +70,7 @@ allow = [
     { crate = "colorchoice@1.0.5", reason = "T1 Foundation" },
     { crate = "core-foundation-sys@0.8.7", reason = "T1 Foundation" },
     { crate = "core_detect@1.0.0", reason = "T1 Foundation" },
-    { crate = "cpufeatures", reason = "listed versions 0.2.17, 0.3.1 (skip-listed name; exact versions enforced by the checker)" },
+    { crate = "cpufeatures", reason = "listed versions 0.2.17, 0.3.1, 0.3.2 (skip-listed name; exact versions enforced by the checker)" },
     { crate = "crypto-common", reason = "listed versions 0.1.7, 0.2.2 (skip-listed name; exact versions enforced by the checker)" },
     { crate = "curve25519-dalek@5.1.0", reason = "T1 Foundation" },
     { crate = "curve25519-dalek-derive@0.1.1", reason = "T1 Foundation" },
@@ -260,6 +261,7 @@ allow = [
     { crate = "zerofrom@0.1.8", reason = "T1 Foundation" },
     { crate = "zerofrom-derive@0.1.8", reason = "T1 Foundation" },
     { crate = "zeroize@1.9.1", reason = "T1 Foundation" },
+    { crate = "zeroize@1.9.2", reason = "T1 Foundation" },
     { crate = "zerotrie@0.2.5", reason = "T1 Foundation" },
     { crate = "zerovec@0.11.9", reason = "T1 Foundation" },
     { crate = "zerovec-derive@0.11.7", reason = "T1 Foundation" },
@@ -292,6 +294,7 @@ skip = [
 [bans.build]
 # DEP-6: build-time code is third party; only listed build scripts may run.
 allow-build-scripts = [
+    { crate = "cpufeatures@0.3.2" },
     { crate = "curve25519-dalek@5.1.0" },
     { crate = "encoding_rs@0.8.44" },
     { crate = "generic-array@0.14.7" },

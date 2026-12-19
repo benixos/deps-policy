@@ -17,9 +17,10 @@ schema = 1
 id = "benix"
 root = "benixos"
 package = "benix"
-baseline = 29
-ceiling = 29
-note = "benixos 6bdc36d; 29 on all four targets. Was 11 for the 0.2 skeleton (plan v2); benix serve, toml and sha2 since."
+baseline = 38
+ceiling = 38
+ruled_by = "DJ, 2026-12-18"
+note = "benixos 3e81c1f; 38 on x86_64 Linux/macOS, 36 on aarch64. Re-baselined from 29 for Gate B4 (benix-lock / ed25519-dalek 3) after #69 sha2 0.11 unification cleared 5 duplicate crates (well under ~130 kernel ceiling)."
 
 [[artifact]]
 id = "venue-ctl"
@@ -43,8 +44,8 @@ root = "benixos"
 package = "venue-node"
 privileged = true
 baseline = 107
-ceiling = 107
-note = "benixos 6bdc36d; 107 on all four targets (release: docker/venue-node.Dockerfile, default features). Holds the Docker socket."
+ceiling = 50
+note = "benixos 3e81c1f; 50 on all four targets (ratcheted down from 107 after #62 bollard -> ureq and #69 sha2 0.11 unification). Holds the Docker socket."
 
 [[artifact]]
 id = "identity-kit"
@@ -52,4 +53,26 @@ root = "identity-kit"
 package = "slashbuilder-identity-kit"
 baseline = 146
 ceiling = 146
-note = "identity-kit 351ecd2 (before the 0.2 row 26 split); default features; 146 x86_64 macOS, 145 x86_64 Linux and aarch64 macOS, 144 aarch64 Linux."
+note = "identity-kit ae29589; default features (0.2 backwards-compat until 0.3.0); 146 x86_64 macOS, 145 x86_64 Linux and aarch64 macOS, 144 aarch64 Linux."
+
+[[artifact]]
+id = "identity-kit-authz"
+root = "identity-kit"
+package = "slashbuilder-identity-kit"
+no_default_features = true
+features = ["authz"]
+baseline = 7
+ceiling = 7
+ruled_by = "DJ, 2026-12-18"
+note = "identity-kit ae29589 (post #28 additive feature split); 7 on all four targets."
+
+[[artifact]]
+id = "identity-kit-cap"
+root = "identity-kit"
+package = "slashbuilder-identity-kit"
+no_default_features = true
+features = ["cap"]
+baseline = 27
+ceiling = 27
+ruled_by = "DJ, 2026-12-18"
+note = "identity-kit ae29589 (post #28 additive feature split); 27 on x86_64 Linux/macOS, 26 on aarch64."
