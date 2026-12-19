@@ -70,6 +70,22 @@ To use the generated `cargo-deny` configuration in a line repository, run
 `cargo deny --offline --locked --config <deps-policy>/deny/deny.toml check bans sources`.
 cargo-deny cannot express checksums, per-artifact exceptions, scopes or budgets, so those stay with the checker.
 
+## Re-baseline update, 2026-12-18
+
+Measured offline (`--locked`) on `benixos/benixos` at `3e81c1f` (post `#61` Gate B4 `benix-lock`, `#62` `bollard → ureq`, `#67`, `#68`, `#69` `sha2 0.11` unification) and `slash-builder/identity-kit` at `ae29589` (post `#28` additive feature split). DJ approved re-baselining `benix` (`29 → 38` for Gate B4 `ed25519-dalek 3`, after `#69` removed 5 duplicate `sha2` crates), ratcheting `venue-node` (`107 → 50`), and adding guarded feature budgets for `identity-kit-authz` (`7`) and `identity-kit-cap` (`27`).
+
+| Artifact | x86_64 Linux | aarch64 Linux | aarch64 macOS | x86_64 macOS | Ceiling | Delta vs 12-17 |
+|---|---|---|---|---|---|---|
+| `benix` | 38 | 36 | 36 | 38 | **38** | +9 (Gate B4 `ed25519-dalek 3`, minus 5 dupes in `#69`) |
+| `venue-ctl` | 45 | 44 | 44 | 45 | **45** | 0 |
+| `venue-keepalive` | 45 | 44 | 44 | 45 | **45** | 0 |
+| `venue-node` (privileged) | 50 | 50 | 50 | 50 | **50** | **-57** (`#62` `bollard → ureq`, `#69` `sha2 0.11`) |
+| `identity-kit` (default) | 145 | 144 | 145 | 146 | **146** | 0 (0.2 backwards-compat until 0.3.0) |
+| `identity-kit-authz` | 7 | 7 | 7 | 7 | **7** | new (`--no-default-features -F authz`) |
+| `identity-kit-cap` | 27 | 26 | 26 | 27 | **27** | new (`--no-default-features -F cap`) |
+
+`benixos` workspace total dropped from **134 → 87** third-party crates; `base64` and `sha2`-family duplicates are gone (only `syn` `2`/`3` remains as a proc-macro duplicate). `benix-lock` is registered in `roots.toml` (`first_party`), `cpufeatures@0.3.2` and `zeroize@1.9.2` are added to `foundation.toml`, and `venue-node`'s `sha2 0.11` `allowed_features` are recorded. Root workspace `benixos` has **0** findings; only the 13 known `hearth/` findings (0.2 row 25) remain.
+
 ## Baseline measurement, 2026-12-17
 
 Measured read-only with `cargo 1.100.1` on `benixos/benixos` at `6bdc36d` (`origin/main`) and on

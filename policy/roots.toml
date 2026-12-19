@@ -9,7 +9,7 @@ schema = 1
 [[root]]
 id = "benixos"
 repo = "benixos/benixos"
-measured_at = "6bdc36d"
+measured_at = "3e81c1f"
 manifest = "Cargo.toml"
 lock = "Cargo.lock"
 targets = [
@@ -24,6 +24,7 @@ first_party = [
     { name = "benix-host", path = "crates/benix-host" },
     { name = "benix-kit-manifest", path = "crates/benix-kit-manifest" },
     { name = "benix-kit-service", path = "crates/benix-kit-service" },
+    { name = "benix-lock", path = "crates/benix-lock" },
     { name = "benix-native", path = "crates/benix-native" },
     { name = "benix-runtime", path = "crates/benix-runtime" },
     { name = "benix-serve", path = "crates/benix-serve" },
@@ -48,7 +49,7 @@ first_party = [
 [[root]]
 id = "identity-kit"
 repo = "slash-builder/identity-kit"
-measured_at = "351ecd2"
+measured_at = "ae29589"
 manifest = "Cargo.toml"
 lock = "Cargo.lock"
 targets = [
