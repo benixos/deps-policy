@@ -300,6 +300,7 @@ name = "curve25519-dalek"
 version = "5.1.0"
 checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 scopes = ["runtime"]
+allowed_features = ["digest", "precomputed-tables", "zeroize"]
 build_script = true
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
@@ -309,6 +310,7 @@ name = "curve25519-dalek-derive"
 version = "0.1.1"
 checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
 scopes = ["proc-macro"]
+allowed_features = []
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
 
@@ -377,6 +379,7 @@ name = "ed25519"
 version = "3.0.0"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
 
@@ -385,6 +388,7 @@ name = "ed25519-dalek"
 version = "3.0.0"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 scopes = ["runtime"]
+allowed_features = ["fast", "zeroize"]
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
 
@@ -1185,6 +1189,7 @@ name = "rustc_version"
 version = "0.4.1"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 scopes = ["build"]
+allowed_features = []
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
 
@@ -1253,6 +1258,7 @@ name = "semver"
 version = "1.0.28"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 scopes = ["build", "dev"]
+allowed_features = ["default", "std"]
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
 
@@ -1396,6 +1402,7 @@ name = "signature"
 version = "3.0.0"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
 
@@ -1472,6 +1479,7 @@ name = "subtle"
 version = "2.6.1"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 scopes = ["runtime"]
+allowed_features = ["const-generics"]
 reason = "baseline v0 (identity-kit)"
 owner = "security-engineer"
 
@@ -1480,7 +1488,7 @@ name = "syn"
 version = "2.0.119"
 checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
 scopes = ["build"]
-allowed_features = ["clone-impls", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit-mut"]
+allowed_features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit-mut"]
 reason = "baseline v0 (benixos, identity-kit)"
 owner = "security-engineer"
 
@@ -1972,6 +1980,7 @@ name = "zeroize"
 version = "1.9.2"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 scopes = ["runtime"]
+allowed_features = []
 reason = "post-B4 baseline (benixos 3e81c1f, ed25519-dalek 3; DJ 2026-12-18)"
 owner = "security-engineer"
 

@@ -26,6 +26,7 @@ first_party = [
     { name = "benix-kit-service", path = "crates/benix-kit-service" },
     { name = "benix-lock", path = "crates/benix-lock" },
     { name = "benix-native", path = "crates/benix-native" },
+    { name = "benix-root", path = "crates/benix-root" },
     { name = "benix-runtime", path = "crates/benix-runtime" },
     { name = "benix-serve", path = "crates/benix-serve" },
     { name = "benix-spawn", path = "crates/benix-spawn" },
