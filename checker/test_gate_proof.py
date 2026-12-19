@@ -53,6 +53,10 @@ VENDORED = {
     ("cc", "1.0.0"): {},
     ("zlibish-sys", "1.0.0"): {"links": "z", "build_rs": True, "build_deps": {"cc": "1"}},
     ("blake3", "1.0.0"): {"build_rs": True, "build_deps": {"cc": "1"}},
+    ("sighook", "0.3.18"): {
+        "build_rs": True,
+        "extra_toml": '[features]\ndefault = ["channel"]\nchannel = []\nextended-siginfo-raw = ["dep:cc"]\n[build-dependencies]\ncc = { version = "1.0.0", optional = true }\n',
+    },
 }
 
 
@@ -75,6 +79,8 @@ def make_vendor(vendor: Path) -> None:
             lines += ["", "[dependencies]"] + [f'{k} = "{v}"' for k, v in spec["deps"].items()]
         if spec.get("build_deps"):
             lines += ["", "[build-dependencies]"] + [f'{k} = "{v}"' for k, v in spec["build_deps"].items()]
+        if spec.get("extra_toml"):
+            lines += ["", spec["extra_toml"].rstrip()]
         write(d / "Cargo.toml", "\n".join(lines) + "\n")
         write(d / "src" / "lib.rs", "// fixture\n")
         if spec.get("build_rs"):
@@ -413,6 +419,31 @@ class GateProof(unittest.TestCase):
         self.fx.write_policy()
         self.fx.lock()
         self.assertFailsClosed("native-unruled", "blake3@1.0.0")
+
+    def test_09c_native_allow_forbid_build_dep_and_feature_catch_non_privileged(self) -> None:
+        # Even on a non-privileged artifact (where foundation.toml allowed_features is not checked),
+        # enabling a forbidden feature or pulling a forbidden build-dependency on an allowed native
+        # crate (like signal-hook/extended-siginfo-raw -> cc) must fail closed.
+        self.fx.foundation.append(entry("sighook", "0.3.18", ["runtime"], build_script=True))
+        self.fx.native_allow = [
+            '[[allow]]\nname = "sighook"\nversions = ["0.3.18"]\nforbid_build_dependencies = ["cc"]\nforbid_features = ["extended-siginfo-raw"]\nreason = "fixture no-C rule"'
+        ]
+        self.fx.budget = 6
+        self.add_dep("sighook", '{ version = "0.3.18", default-features = false, features = ["channel"] }')
+        self.fx.write_policy()
+        # Explicitly mark `app` non-privileged so only native.toml guards can catch the escalation.
+        bp = self.fx.policy / "budgets.toml"
+        bp.write_text(bp.read_text().replace("privileged = true", "privileged = false"))
+        self.fx.lock()
+        rc, _, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        # Enabling the forbidden feature on the non-privileged artifact trips both guards.
+        self.fx.app_deps["sighook"] = '{ version = "0.3.18", default-features = false, features = ["channel", "extended-siginfo-raw"] }'
+        self.fx.write_app()
+        self.fx.lock()
+        findings = self.assertFailsClosed("native-forbidden-feature", "sighook@0.3.18")
+        codes = {f["code"] for f in findings}
+        self.assertIn("native-forbidden-build-dep", codes)
 
     # 10
     def test_10_vendored_path_crate_outside_first_party_fails(self) -> None:

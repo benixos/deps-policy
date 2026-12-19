@@ -211,6 +211,8 @@ class NativeRule:
     name: str  # glob
     reason: str
     versions: list[str] | None = None
+    forbid_build_dependencies: list[str] = field(default_factory=list)
+    forbid_features: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -403,9 +405,10 @@ def load_policy(policy_dir: Path) -> Policy:
     _only(detect, {"build_dependencies", "source_extensions"}, "native.toml [detect]")
     nat_allow, nat_deny = [], []
     for kind, out in (("allow", nat_allow), ("deny", nat_deny)):
+        allowed_keys = {"name", "reason", "versions", "forbid_build_dependencies", "forbid_features"} if kind == "allow" else {"name", "reason", "versions"}
         for i, n in enumerate(nat_doc.get(kind, [])):
             where = f"native.toml {kind}[{i}]"
-            _only(n, {"name", "reason", "versions"}, where)
+            _only(n, allowed_keys, where)
             reason = _req(n, "reason", str, where).strip()
             if not reason:
                 raise PolicyError(f"{where}: reason must not be empty")
@@ -414,6 +417,8 @@ def load_policy(policy_dir: Path) -> Policy:
                     name=_req(n, "name", str, where),
                     reason=reason,
                     versions=_str_list(n, "versions", where) if "versions" in n else None,
+                    forbid_build_dependencies=_str_list(n, "forbid_build_dependencies", where, default=[]) if kind == "allow" else [],
+                    forbid_features=_str_list(n, "forbid_features", where, default=[]) if kind == "allow" else [],
                 )
             )
 
@@ -1269,10 +1274,32 @@ def _check_crate(policy: Policy, root: Root, info: CrateInfo, findings: list[Fin
     denied = _native_match(policy.native_deny, info.name, info.version)
     if denied is not None:
         findings.append(Finding("native-denied", rid, f"{crate}: denied by native.toml ({denied.reason})", crate))
-    if info.native_reasons and denied is None and _native_match(policy.native_allow, info.name, info.version) is None:
+    allowed = _native_match(policy.native_allow, info.name, info.version)
+    if info.native_reasons and denied is None and allowed is None:
         findings.append(
             Finding("native-unruled", rid, f"{crate}: native code ({'; '.join(info.native_reasons)}) with no native.toml ruling (DEP-2 T3)", crate)
         )
+    if denied is None and allowed is not None:
+        bad_bdeps = sorted(set(allowed.forbid_build_dependencies) & info.build_dep_names)
+        if bad_bdeps:
+            findings.append(
+                Finding(
+                    "native-forbidden-build-dep",
+                    rid,
+                    f"{crate}: allowed in native.toml only without build-dependency on {', '.join(bad_bdeps)} (DEP-2 T3)",
+                    crate,
+                )
+            )
+        bad_feats = sorted(set(allowed.forbid_features) & info.features)
+        if bad_feats:
+            findings.append(
+                Finding(
+                    "native-forbidden-feature",
+                    rid,
+                    f"{crate}: allowed in native.toml only without feature(s) {', '.join(bad_feats)} (DEP-2 T3)",
+                    crate,
+                )
+            )
 
     entry = policy.foundation.get((info.name, info.version))
     exc = next(
