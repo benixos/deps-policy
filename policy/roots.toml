@@ -45,6 +45,7 @@ first_party = [
     { name = "benixos-hearth-host", path = "hearth/crates/hearth-host" },
     { name = "benixos-venue-exporter", path = "hearth/crates/venue-exporter" },
     { name = "benixos-venue-wire", path = "hearth/crates/venue-wire" },
+    { name = "hearth-provider", path = "hearth/crates/hearth-provider" },
 ]
 
 [[root]]
