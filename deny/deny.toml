@@ -40,6 +40,7 @@ allow = [
     { crate = "benixos-hearth-host", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benixos-venue-exporter", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benixos-venue-wire", reason = "T0 first-party (CODEOWNERS)" },
+    { crate = "hearth-provider", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "slashbuilder-identity-kit", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "venue-ctl", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "venue-keepalive", reason = "T0 first-party (CODEOWNERS)" },
