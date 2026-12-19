@@ -28,6 +28,7 @@ allow = [
     { crate = "benix-lab", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-lock", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-native", reason = "T0 first-party (CODEOWNERS)" },
+    { crate = "benix-root", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-runtime", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-serve", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-spawn", reason = "T0 first-party (CODEOWNERS)" },

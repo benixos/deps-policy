@@ -23,6 +23,16 @@ ruled_by = "DJ, 2026-12-18"
 note = "benixos 3e81c1f; 38 on x86_64 Linux/macOS, 36 on aarch64. Re-baselined from 29 for Gate B4 (benix-lock / ed25519-dalek 3) after #69 sha2 0.11 unification cleared 5 duplicate crates (well under ~130 kernel ceiling)."
 
 [[artifact]]
+id = "benix-root"
+root = "benixos"
+package = "benix-root"
+privileged = true
+baseline = 22
+ceiling = 22
+ruled_by = "DJ, 2026-12-18"
+note = "benixos/benixos#72 (0.2 row 11 privileged helper); 22 on x86_64 Linux/macOS (5 build-time crates from curve25519-dalek-derive SIMD), 17 on aarch64; zero serde, zero sockets."
+
+[[artifact]]
 id = "venue-ctl"
 root = "benixos"
 package = "venue-ctl"
