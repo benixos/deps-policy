@@ -7,34 +7,93 @@
 #     (this is what catches blake3, which builds C and assembly through cc; pkg-config and vcpkg locate system or
 #     vendored C libraries, cxx-build compiles C++, nasm-rs assembles)
 #   - with `check --scan-native-sources`: it ships files with one of [detect].source_extensions
-# A native crate needs an [[allow]] ruling here as well as a Foundation or exception entry. [[deny]] always fails.
+# A native crate needs an [[allow]] ruling here (pinned by version) as well as a Foundation or exception entry.
+# Optional `forbid_build_dependencies` and `forbid_features` on [[allow]] apply across ALL artifacts and scopes
+# (privileged and non-privileged alike). [[deny]] always fails.
 schema = 1
 
 [detect]
 build_dependencies = ["cc", "cmake", "bindgen", "pkg-config", "vcpkg", "cxx-build", "nasm-rs"]
 source_extensions = [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".S", ".s", ".asm", ".o", ".obj", ".a", ".lib", ".so", ".dylib", ".dll"]
 
-# Ruled.
+# Ruled (0.2 row 28; pinned by version).
 
 [[allow]]
 name = "ring"
+versions = ["0.17.14"]
 reason = "TLS backend ruled 2026-12-16 (R25 decision 5): ring, not aws-lc (which needs cmake). C and assembly via cc."
-
-# Seeded from the 2026-12-17 measurement; detected but NOT yet ruled. security-engineer confirms at 0.2 row 28.
 
 [[allow]]
 name = "linux-raw-sys"
-reason = "SEEDED, unruled: detected by the -sys name only. Generated pure-Rust Linux UAPI bindings; no links, no build script, no C (checked at seed). Via rustix."
+versions = ["0.12.1"]
+reason = "0.2 row 28: detected by the -sys name only. Generated pure-Rust Linux UAPI bindings; no links, no build script, no C/asm sources. Via rustix."
 
 [[allow]]
 name = "core-foundation-sys"
-reason = "SEEDED, unruled: detected by the -sys name. Binds the macOS CoreFoundation system framework; no vendored C. macOS targets only, identity-kit (TLS roots)."
+versions = ["0.8.7"]
+reason = "0.2 row 28: detected by the -sys name. Binds the macOS CoreFoundation system framework; no vendored C. macOS targets only via iana-time-zone/chrono (identity-kit until 0.3.0)."
 
 [[allow]]
 name = "cc"
-reason = "SEEDED, unruled: the C build driver that ring's build script uses. Flagged only by --scan-native-sources (it ships a small compiler-detection .c file)."
+versions = ["1.11.2"]
+reason = "0.2 row 28: C build driver required by ring's build script. Flagged by --scan-native-sources only for its tiny compiler-detection .c probe."
+
+[[allow]]
+name = "signal-hook"
+versions = ["0.3.18"]
+forbid_build_dependencies = ["cc"]
+forbid_features = ["extended-siginfo", "extended-siginfo-raw"]
+reason = "0.2 row 28: flagged by --scan-native-sources only because src/low_level/extract.c ships in the tarball; compiled only under extended-siginfo-raw (cc), which is forbidden workspace-wide here."
 
 # Denied in the line (0.2 row 28). The checker matches these names exactly; cargo-deny gets them as [bans] deny.
+
+[[deny]]
+name = "aws-lc-sys"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no aws-lc (requires cmake/C/asm)"
+
+[[deny]]
+name = "aws-lc-rs"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no aws-lc"
+
+[[deny]]
+name = "aws-lc-fips-sys"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no aws-lc"
+
+[[deny]]
+name = "openssl"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no OpenSSL"
+
+[[deny]]
+name = "openssl-sys"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no OpenSSL"
+
+[[deny]]
+name = "openssl-src"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no vendored OpenSSL"
+
+[[deny]]
+name = "native-tls"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no platform native-tls"
+
+[[deny]]
+name = "security-framework"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no macOS Security.framework TLS"
+
+[[deny]]
+name = "security-framework-sys"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no macOS Security.framework TLS"
+
+[[deny]]
+name = "boring"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no BoringSSL"
+
+[[deny]]
+name = "boring-sys"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no BoringSSL"
+
+[[deny]]
+name = "boring-sys2"
+reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no BoringSSL"
 
 [[deny]]
 name = "zstd-sys"
