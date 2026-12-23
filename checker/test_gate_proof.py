@@ -27,8 +27,12 @@ CHECKER = HERE / "deps_check.py"
 REPO_ROOT = HERE.parent
 TODAY = "2026-12-17"
 FUTURE = "2027-12-31"
+NEAR = "2027-02-01"  # 46 days after TODAY: inside the 90-day window an overlay skip may use
 PAST = "2026-01-01"
 TARGET = "x86_64-unknown-linux-gnu"
+# Every root names the four counted triples (the checker refuses fewer); written out here, not imported, so the test pins them.
+COUNTED_TARGETS = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+TARGETS_TOML = "[" + ", ".join(f'"{t}"' for t in COUNTED_TARGETS) + "]"
 
 sys.path.insert(0, str(HERE))
 import deps_check  # noqa: E402
@@ -124,6 +128,8 @@ CONTROL_FOUNDATION = [
 
 
 class Fixture:
+    extra_args: list[str] = []
+
     def __init__(self, base: Path):
         self.base = base
         self.vendor = base / "vendor"
@@ -176,9 +182,9 @@ class Fixture:
         env.pop("RUSTC_WRAPPER", None)
         return env
 
-    def lock(self) -> None:
+    def lock(self, manifest: Path | None = None) -> None:
         cmd = [
-            "cargo", "generate-lockfile", "--offline", "--manifest-path", str(self.repo / "Cargo.toml"),
+            "cargo", "generate-lockfile", "--offline", "--manifest-path", str(manifest or self.repo / "Cargo.toml"),
             "--config", 'source.crates-io.replace-with="fixture-vendor"',
             "--config", f'source.fixture-vendor.directory="{self.vendor.as_posix()}"',
         ]
@@ -188,6 +194,10 @@ class Fixture:
 
     # -- policy
     def write_policy(self) -> None:
+        self.write_roots_and_budgets()
+        self.write_rulings()
+
+    def write_roots_and_budgets(self) -> None:
         fp = ", ".join(f'{{ name = "{n}", path = "{p}" }}' for n, p in self.first_party)
         write(
             self.policy / "roots.toml",
@@ -196,7 +206,7 @@ class Fixture:
             [[root]]
             id = "fixture"
             repo = "fixture/repo"
-            targets = ["{TARGET}"]
+            targets = {TARGETS_TOML}
             first_party = [{fp}]
             """,
         )
@@ -213,6 +223,8 @@ class Fixture:
             ceiling = {self.budget}
             """,
         )
+
+    def write_rulings(self) -> None:
         (self.policy / "foundation.toml").write_text("schema = 1\n\n" + "\n\n".join(self.foundation) + "\n")
         (self.policy / "exceptions.toml").write_text("schema = 1\n\n" + "\n\n".join(self.exceptions + self.patches) + "\n")
         (self.policy / "skip.toml").write_text("schema = 1\n\n" + "\n\n".join(self.skips) + "\n")
@@ -230,7 +242,7 @@ class Fixture:
     def check(self, mode: str = "strict") -> tuple[int, list[dict], str]:
         proc = self.run(
             "check", "--mode", mode, "--repo", str(self.repo), "--root", "fixture",
-            "--vendor-dir", str(self.vendor), "--today", TODAY, "--json",
+            "--vendor-dir", str(self.vendor), "--today", TODAY, "--json", *self.extra_args,
         )
         if proc.returncode == deps_check.EXIT_ERROR:
             raise AssertionError(f"policy error: {proc.stderr}")
@@ -650,6 +662,875 @@ class GateProof(unittest.TestCase):
         self.assertIn("build-dependency on pkg-config", info.native_reasons)
 
 
+class OverlayFixture(Fixture):
+    """The same synthetic repo, but its root and budget come from its OWN deps/ overlay .
+
+    The public registry names one different, public root that is never checked here; the fixture repository stands in
+    for a private repository, so nothing in the public files ever names it."""
+
+    PUBLIC_ROOT = "public-fixture"
+    PUBLIC_REPO = "fixture/public"
+
+    def __init__(self, base: Path):
+        super().__init__(base)
+        self.extra_args = ["--overlay", str(self.repo / "deps")]
+
+    @property
+    def deps(self) -> Path:
+        return self.repo / "deps"
+
+    def write_roots_and_budgets(self) -> None:
+        fp = ", ".join(f'{{ name = "{n}", path = "{p}" }}' for n, p in self.first_party)
+        write(
+            self.policy / "roots.toml",
+            f"""
+            schema = 1
+            [[root]]
+            id = "{self.PUBLIC_ROOT}"
+            repo = "{self.PUBLIC_REPO}"
+            targets = {TARGETS_TOML}
+            first_party = [{{ name = "pub", path = "." }}]
+            """,
+        )
+        write(self.policy / "budgets.toml", "schema = 1\n")
+        write(
+            self.deps / "roots.toml",
+            f"""
+            schema = 1
+            [[root]]
+            id = "fixture"
+            repo = "fixture/repo"
+            targets = {TARGETS_TOML}
+            first_party = [{fp}]
+            """,
+        )
+        write(
+            self.deps / "budgets.toml",
+            f"""
+            schema = 1
+            [[artifact]]
+            id = "app"
+            root = "fixture"
+            package = "app"
+            privileged = true
+            baseline = {self.budget}
+            ceiling = {self.budget}
+            """,
+        )
+
+
+def snapshot(directory: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(directory)): p.read_bytes() for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class OverlayProof(unittest.TestCase):
+    """--overlay <repo>/deps: a private repository carries its own roots and budgets, and the public registry never names it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-overlay-")
+        self.fx = OverlayFixture(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def edit_overlay(self, name: str, old: str, new: str) -> None:
+        f = self.fx.deps / name
+        text = f.read_text()
+        self.assertIn(old, text)
+        f.write_text(text.replace(old, new, 1))
+
+    def run_check(self, *extra: str, overlay: bool = True) -> subprocess.CompletedProcess:
+        args = ["check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture",
+                "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json"]
+        if overlay:
+            args += self.fx.extra_args
+        return self.fx.run(*args, *extra)
+
+    def assertPolicyError(self, proc: subprocess.CompletedProcess, needle: str) -> None:
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn(needle, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    # 1
+    def test_ov_01_unmutated_control_passes_strict_through_the_overlay(self) -> None:
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        doc = json.loads(out)
+        (root,) = doc["roots"]
+        self.assertEqual(root["root"], "fixture")
+        self.assertEqual(root["artifacts"]["app"]["max"], 3)  # the overlay's budget was measured, not skipped
+
+    # 2
+    def test_ov_02_without_the_flag_the_overlay_root_does_not_exist(self) -> None:
+        self.assertPolicyError(self.run_check(overlay=False), "unknown root 'fixture'")
+
+    # 3
+    def test_ov_03_injected_cases_still_fail_closed_through_the_overlay(self) -> None:
+        self.fx.app_deps["omega"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("unlisted", codes(findings), out)
+        # The overlay's own ceiling is enforced: a lower ceiling in the overlay trips budget-exceeded.
+        del self.fx.app_deps["omega"]
+        self.fx.write_app()
+        self.fx.lock()
+        self.fx.budget = 2
+        self.fx.write_policy()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("budget-exceeded", codes(findings), out)
+
+    # 4: "an overlay cannot add a path into the public registry", first reading: it cannot extend a public root.
+    def test_ov_04_overlay_cannot_redefine_or_extend_a_public_root(self) -> None:
+        self.edit_overlay("roots.toml", 'id = "fixture"', f'id = "{OverlayFixture.PUBLIC_ROOT}"')
+        self.edit_overlay("budgets.toml", 'root = "fixture"', f'root = "{OverlayFixture.PUBLIC_ROOT}"')
+        before = snapshot(self.fx.policy)
+        self.assertPolicyError(self.run_check(), "cannot redefine or extend it")
+        self.assertEqual(snapshot(self.fx.policy), before)
+
+    def test_ov_05_overlay_cannot_claim_a_public_repository(self) -> None:
+        self.edit_overlay("roots.toml", 'repo = "fixture/repo"', f'repo = "{OverlayFixture.PUBLIC_REPO}"')
+        self.assertPolicyError(self.run_check(), "an overlay cannot claim it")
+
+    def test_ov_06_overlay_cannot_attach_a_budget_to_a_public_root(self) -> None:
+        self.edit_overlay("budgets.toml", 'root = "fixture"', f'root = "{OverlayFixture.PUBLIC_ROOT}"')
+        self.assertPolicyError(self.run_check(), "cannot add a budget to it")
+        self.edit_overlay("budgets.toml", f'root = "{OverlayFixture.PUBLIC_ROOT}"', 'root = "somebody-else"')
+        self.assertPolicyError(self.run_check(), "may name only its own roots")
+
+    def test_ov_07_overlay_cannot_name_a_path_outside_its_own_repository(self) -> None:
+        good = self.fx.deps / "roots.toml"
+        original = good.read_text()
+        cases = [
+            ('path = "crates/app"', 'path = "../public/crates/app"'),
+            ('path = "crates/app"', 'path = "/etc"'),
+            ('repo = "fixture/repo"', 'repo = "fixture/repo"\nmanifest = "../elsewhere/Cargo.toml"'),
+            ('repo = "fixture/repo"', 'repo = "fixture/repo"\nlock = "/tmp/Cargo.lock"'),
+        ]
+        for old, new in cases:
+            good.write_text(original.replace(old, new, 1))
+            self.assertPolicyError(self.run_check(), "inside the overlay's own repository")
+        good.write_text(original)
+        self.assertEqual(self.run_check().returncode, deps_check.EXIT_OK)
+
+    def test_ov_08_overlay_cannot_carry_a_ruling(self) -> None:
+        for name in deps_check.OVERLAY_FORBIDDEN:
+            f = self.fx.deps / name
+            f.write_text("schema = 1\n")
+            self.assertPolicyError(self.run_check(), f"carries {name}")
+            f.unlink()
+        self.assertEqual(self.run_check().returncode, deps_check.EXIT_OK)
+
+    def test_ov_09_overlay_must_be_a_real_deps_directory(self) -> None:
+        elsewhere = self.fx.base / "elsewhere"
+        shutil.copytree(self.fx.deps, elsewhere)
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--overlay", str(elsewhere), "--json")
+        self.assertPolicyError(proc, "must be a repository's deps/ directory")
+        link = self.fx.base / "link"
+        link.mkdir()
+        (link / "deps").symlink_to(self.fx.deps, target_is_directory=True)
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--overlay", str(link / "deps"), "--json")
+        self.assertPolicyError(proc, "symlinked overlay directory")
+        (self.fx.deps / "budgets.toml").rename(self.fx.base / "budgets.moved")
+        (self.fx.deps / "budgets.toml").symlink_to(self.fx.base / "budgets.moved")
+        self.assertPolicyError(self.run_check(), "is a symlink")
+        (self.fx.deps / "budgets.toml").unlink()
+        self.assertPolicyError(self.run_check(), "policy file missing")
+
+    # a repository that anyone can edit would set its own policy
+    def test_ov_10_overlay_directory_must_be_codeowned(self) -> None:
+        (self.fx.repo / ".github" / "CODEOWNERS").write_text("/crates/ @fixture-owner\n")
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertTrue(any(f["code"] == "codeowners" and "overlay deps/" in f["message"] for f in findings), out)
+        (self.fx.repo / ".github" / "CODEOWNERS").write_text("/crates/ @fixture-owner\n/deps/ @fixture-owner\n")
+        self.assertEqual(self.fx.check("strict")[0], deps_check.EXIT_OK)
+
+    def test_ov_11_an_overlay_root_is_only_checked_in_the_repository_that_carries_it(self) -> None:
+        other = self.fx.base / "other-repo"
+        other.mkdir()
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(other), "--root", "fixture", *self.fx.extra_args, "--json")
+        self.assertPolicyError(proc, "cannot be checked against")
+
+    def test_ov_12_all_resolves_an_overlay_root_from_its_own_repository(self) -> None:
+        empty_src = self.fx.base / "src-root"
+        empty_src.mkdir()
+        proc = self.fx.run("check", "--all", "--src-root", str(empty_src), "--mode", "strict", "--vendor-dir", str(self.fx.vendor),
+                           "--today", TODAY, "--json", *self.fx.extra_args)
+        doc = json.loads(proc.stdout)
+        by_root = {r["root"]: r for r in doc["roots"]}
+        self.assertEqual(by_root["fixture"]["findings"], [], proc.stdout)
+        self.assertEqual(Path(by_root["fixture"]["repo"]), self.fx.repo.resolve())
+        # The public root is looked up under --src-root and, being absent there, is its own finding.
+        self.assertEqual([f["code"] for f in by_root[OverlayFixture.PUBLIC_ROOT]["findings"]], ["repo-missing"])
+
+    def test_ov_13_two_overlays_cannot_share_a_root_or_an_artifact_id(self) -> None:
+        deps = self.fx.deps
+        # The same directory twice repeats every root id.
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--overlay", str(deps), "--overlay", str(deps), "--json")
+        self.assertPolicyError(proc, "duplicate root id")
+        # A different overlay (own directory, own repository, own root id) that reuses an artifact id of the first one.
+        other = self.second_overlay(root_id="other", repo="fixture/other", artifact_id="app")
+        proc = self.two_overlay_check(other)
+        self.assertPolicyError(proc, "duplicate artifact id 'app'")
+        # With its own artifact id it merges: the failure above is the artifact rule and nothing else.
+        other = self.second_overlay(root_id="other", repo="fixture/other", artifact_id="other-app")
+        self.assertEqual(self.two_overlay_check(other).returncode, deps_check.EXIT_OK)
+        # A second overlay may not claim the repository the first one owns, under any root id.
+        other = self.second_overlay(root_id="other", repo="fixture/repo", artifact_id="other-app")
+        self.assertPolicyError(self.two_overlay_check(other), "an overlay cannot claim it")
+
+    def test_ov_14_generate_deny_never_writes_an_overlay_into_the_public_file(self) -> None:
+        proc = self.fx.run("generate-deny", *self.fx.extra_args)
+        self.assertPolicyError(proc, "must write elsewhere")
+        out = self.fx.base / "deny-private.toml"
+        proc = self.fx.run("generate-deny", "--output", str(out), *self.fx.extra_args)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stderr)
+        self.assertIn('crate = "app"', out.read_text())
+        public = self.fx.base / "deny-public.toml"
+        self.assertEqual(self.fx.run("generate-deny", "--output", str(public)).returncode, deps_check.EXIT_OK)
+        self.assertNotIn('crate = "app"', public.read_text())
+
+    def test_ov_15_running_with_an_overlay_leaves_the_public_registry_untouched(self) -> None:
+        before = snapshot(self.fx.policy)
+        self.assertEqual(self.run_check().returncode, deps_check.EXIT_OK)
+        self.assertEqual(snapshot(self.fx.policy), before)
+        public = deps_check.load_policy(self.fx.policy)
+        self.assertEqual(sorted(public.roots), [OverlayFixture.PUBLIC_ROOT])
+        merged = deps_check.load_policy(self.fx.policy, [self.fx.deps])
+        self.assertEqual(sorted(merged.roots), ["fixture", OverlayFixture.PUBLIC_ROOT])
+        self.assertEqual(public.roots[OverlayFixture.PUBLIC_ROOT].first_party, merged.roots[OverlayFixture.PUBLIC_ROOT].first_party)
+        self.assertEqual([a.id for a in public.artifacts], [])
+
+    def test_ov_16_public_rulings_cannot_name_an_overlay_root(self) -> None:
+        # The public files are validated against the public roots alone. This pins the consequence: a public skip or
+        # exception for a private root is a policy error, so the public registry never has to name a private repository.
+        self.fx.skips = [f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "fixture"\nexpires = {FUTURE}']
+        self.fx.write_policy()
+        self.assertPolicyError(self.run_check(), "unknown root 'fixture'")
+        # ... and so is a public budget for one (the public files are validated against the public roots alone).
+        self.fx.skips = []
+        self.fx.write_policy()
+        (self.fx.policy / "budgets.toml").write_text(
+            'schema = 1\n[[artifact]]\nid = "sneaky"\nroot = "fixture"\npackage = "app"\nbaseline = 1\nceiling = 1\n'
+        )
+        self.assertPolicyError(self.run_check(), "unknown root 'fixture'")
+
+
+    # -- helpers for the tests below ------------------------------------------------------------------------------
+
+    def second_overlay(self, *, root_id: str, repo: str, artifact_id: str, skip: str | None = None) -> Path:
+        """A second private repository's deps/ (its own directory), with one root and one budget."""
+        deps = self.fx.base / f"second-{root_id}" / "deps"
+        write(
+            deps / "roots.toml",
+            f"""
+            schema = 1
+            [[root]]
+            id = "{root_id}"
+            repo = "{repo}"
+            targets = {TARGETS_TOML}
+            first_party = [{{ name = "other", path = "." }}]
+            """,
+        )
+        write(
+            deps / "budgets.toml",
+            f"""
+            schema = 1
+            [[artifact]]
+            id = "{artifact_id}"
+            root = "{root_id}"
+            package = "other"
+            baseline = 1
+            ceiling = 1
+            """,
+        )
+        if skip is not None:
+            write(deps / "skip.toml", skip)
+        return deps
+
+    def two_overlay_check(self, other: Path) -> subprocess.CompletedProcess:
+        return self.fx.run(
+            "check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor),
+            "--today", TODAY, "--json", *self.fx.extra_args, "--overlay", str(other),
+        )
+
+    def write_overlay_roots(self, body: str) -> None:
+        write(self.fx.deps / "roots.toml", "schema = 1\n" + textwrap.dedent(body))
+
+    def root_toml(self, rid: str, *, repo: str = "fixture/repo", manifest: str = "Cargo.toml", lock: str = "Cargo.lock",
+                  targets: str = TARGETS_TOML, first_party: str = '{ name = "app", path = "crates/app" }') -> str:
+        return (
+            f'[[root]]\nid = "{rid}"\nrepo = "{repo}"\nmanifest = "{manifest}"\nlock = "{lock}"\n'
+            f"targets = {targets}\nfirst_party = [{first_party}]\n\n"
+        )
+
+    def add_server_workspace(self) -> None:
+        """The two-workspace shape: a second Cargo workspace (its own Cargo.lock) in the same repository."""
+        repo = self.fx.repo
+        write(repo / "server" / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["crates/srv"]\n')
+        write(
+            repo / "server" / "crates" / "srv" / "Cargo.toml",
+            '[package]\nname = "srv"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nalpha = "1"\n',
+        )
+        write(repo / "server" / "crates" / "srv" / "src" / "lib.rs", "// srv\n")
+        self.fx.lock(repo / "server" / "Cargo.toml")
+
+    def two_root_overlay(self) -> None:
+        both = '{ name = "app", path = "crates/app" }, { name = "srv", path = "server/crates/srv" }'
+        self.write_overlay_roots(
+            self.root_toml("fixture", first_party=both)
+            + self.root_toml("fixture-server", manifest="server/Cargo.toml", lock="server/Cargo.lock", first_party=both)
+        )
+        budgets = (self.fx.deps / "budgets.toml").read_text()
+        (self.fx.deps / "budgets.toml").write_text(
+            budgets + '\n[[artifact]]\nid = "srv"\nroot = "fixture-server"\npackage = "srv"\nbaseline = 2\nceiling = 2\n'
+        )
+
+    def make_transitive_duplicate(self) -> None:
+        """delta -> gamma 2 beside alpha -> gamma 1: a transitive semver-incompatible duplicate."""
+        self.fx.app_deps["delta"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        self.fx.budget = 5
+        self.fx.write_policy()
+
+    SKIP_GAMMA = f'schema = 1\n[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "fixture"\nexpires = {NEAR}\n'
+
+    # -- M1: targets never reach cargo as an option -----------------------------------------------------------------
+
+    def test_ov_17_a_target_is_never_passed_to_cargo_as_an_option(self) -> None:
+        marker = self.fx.base / "wrapper-ran"
+        wrapper = self.fx.base / "wrap.sh"
+        wrapper.write_text(f'#!/bin/sh\necho "$@" >> "{marker}"\nexec "$@"\n')
+        wrapper.chmod(0o755)
+        injected = f"""'--config=build.rustc-wrapper="{wrapper}"'"""
+        self.write_overlay_roots(self.root_toml("fixture", targets=TARGETS_TOML[:-1] + ", " + injected + "]"))
+        proc = self.run_check()
+        self.assertPolicyError(proc, "not a plain target triple")
+        self.assertFalse(marker.exists(), "the injected rustc wrapper ran on the checking host")
+        # The loader refuses it by itself (not only the cargo wrapper function) ...
+        with self.assertRaisesRegex(deps_check.PolicyError, "not a plain target triple"):
+            deps_check.load_policy(self.fx.policy, [self.fx.deps])
+        # ... and so does the function that builds the cargo command line, if a caller ever hands it a bad value.
+        for bad in ('--config=build.rustc-wrapper="x"', TARGET + " --config=x", TARGET + "\n", "-" + TARGET):
+            with self.subTest(bad), self.assertRaisesRegex(deps_check.PolicyError, "refusing to pass it to cargo"):
+                deps_check.run_cargo_tree(self.fx.repo / "Cargo.toml", targets=[TARGET, bad])
+        self.assertFalse(marker.exists())
+
+    def test_ov_18_targets_cannot_be_empty_narrowed_or_malformed(self) -> None:
+        four = COUNTED_TARGETS
+        bad = {
+            "empty list": ("[]", "must contain the counted triples"),
+            "one triple": (f'["{four[0]}"]', "must contain the counted triples"),
+            "one missing": ("[" + ", ".join(f'"{t}"' for t in four[:3]) + "]", "must contain the counted triples"),
+            "a bogus target in place of one": ("[" + ", ".join(f'"{t}"' for t in four[:3]) + ', "wasm32-unknown-unknown"]', "must contain the counted triples"),
+            "leading dash": ("[" + ", ".join(f'"{t}"' for t in four) + ', "-x86_64-unknown-linux-gnu"]', "not a plain target triple"),
+            "option shaped": ("[" + ", ".join(f'"{t}"' for t in four) + ', "--config=x"]', "not a plain target triple"),
+            "trailing newline": ("[" + ", ".join(f'"{t}"' for t in four) + ', "wasm32-unknown-unknown\\n"]', "not a plain target triple"),
+            "whitespace": ("[" + ", ".join(f'"{t}"' for t in four) + ', "wasm32-unknown-unknown x"]', "not a plain target triple"),
+            "a suffix that looks like an option": ("[" + ", ".join(f'"{t}"' for t in four) + ', "wasm32-unknown-unknown --config=x"]', "not a plain target triple"),
+            "one word": ("[" + ", ".join(f'"{t}"' for t in four) + ', "abc"]', "not a plain target triple"),
+            "five words": ("[" + ", ".join(f'"{t}"' for t in four) + ', "a-b-c-d-e"]', "not a plain target triple"),
+            "a json target file": ("[" + ", ".join(f'"{t}"' for t in four) + ', "a-b-c.json"]', "not a plain target triple"),
+            "a trailing dot": ("[" + ", ".join(f'"{t}"' for t in four) + ', "a-b-c."]', "not a plain target triple"),
+            "a double dot": ("[" + ", ".join(f'"{t}"' for t in four) + ', "a-b-c..d"]', "not a plain target triple"),
+            "dots only": ("[" + ", ".join(f'"{t}"' for t in four) + ', "a-b-.."]', "not a plain target triple"),
+            "65 characters": ("[" + ", ".join(f'"{t}"' for t in four) + ', "' + four[0] + "u" * 41 + '"]', "not a plain target triple"),
+            "a megabyte": ("[" + ", ".join(f'"{t}"' for t in four) + ', "' + "a-b-" + "c" * 1_000_000 + '"]', "not a plain target triple"),
+            "a quote": ("[" + ", ".join(f'"{t}"' for t in four) + ', "wasm32-unknown-unknown\\""]', "not a plain target triple"),
+            "a json target path": ("[" + ", ".join(f'"{t}"' for t in four) + ', "custom.json"]', "not a plain target triple"),
+            "a repeated triple": ("[" + ", ".join(f'"{t}"' for t in four) + f', "{four[0]}"]', "repeats a triple"),
+            "a string, not a list": (f'"{four[0]}"', "must be a list of strings"),
+            "a number in the list": ("[" + ", ".join(f'"{t}"' for t in four) + ", 3]", "must be a list of strings"),
+        }
+        for label, (value, needle) in bad.items():
+            self.write_overlay_roots(self.root_toml("fixture", targets=value))
+            with self.subTest(label):
+                self.assertPolicyError(self.run_check(), needle)
+                # the loader refuses it by itself, before any cargo command line exists
+                with self.assertRaisesRegex(deps_check.PolicyError, needle):
+                    deps_check.load_policy(self.fx.policy, [self.fx.deps])
+        # The four counted triples plus one more well-formed triple are fine.
+        self.write_overlay_roots(self.root_toml("fixture", targets=TARGETS_TOML[:-1] + ', "wasm32-unknown-unknown"]'))
+        self.assertEqual(self.run_check().returncode, deps_check.EXIT_OK)
+        # A dot inside a word (the first included) and two words are allowed, and so is a triple of exactly 64 characters.
+        for fine in ("x86_64-pc-nto-qnx7.10", "wasm32-wasip2", "avr-none", "thumbv8m.main-none-eabihf", four[0] + "u" * 40):
+            self.assertEqual(len(four[0] + "u" * 40), 64)
+            self.write_overlay_roots(self.root_toml("fixture", targets=TARGETS_TOML[:-1] + f', "{fine}"]'))
+            self.assertEqual(deps_check.load_policy(self.fx.policy, [self.fx.deps]).roots["fixture"].targets[-1], fine)
+        # The public registry has the same rule: it hands targets to cargo too.
+        pub = self.fx.policy / "roots.toml"
+        text = pub.read_text()
+        pub.write_text(text.replace(f'"{four[3]}"]', f'"{four[3]}", "--config=x"]'))
+        with self.assertRaisesRegex(deps_check.PolicyError, "not a plain target triple"):
+            deps_check.load_policy(self.fx.policy)
+        pub.write_text(text.replace("targets = " + TARGETS_TOML, "targets = []"))
+        with self.assertRaisesRegex(deps_check.PolicyError, "must contain the counted triples"):
+            deps_check.load_policy(self.fx.policy)
+
+    def test_ov_19_every_target_reaches_cargo_as_one_attached_argument(self) -> None:
+        from unittest import mock
+
+        seen: list[list[str]] = []
+
+        def fake_run(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(deps_check.subprocess, "run", fake_run):
+            deps_check.run_cargo_tree(self.fx.repo / "Cargo.toml", targets=COUNTED_TARGETS)
+        (cmd,) = seen
+        self.assertEqual([a for a in cmd if "target" in a], [f"--target={t}" for t in COUNTED_TARGETS])
+
+    # -- M2, M3: roots inside one overlay -----------------------------------------------------------------------------
+
+    def test_ov_20_a_root_id_cannot_repeat_inside_one_overlay(self) -> None:
+        self.write_overlay_roots(
+            self.root_toml("fixture") + self.root_toml("fixture", repo="fixture/different", manifest="other/Cargo.toml")
+        )
+        self.assertPolicyError(self.run_check(), "duplicate root id 'fixture'")
+        # Same repository and same id is refused for the same reason (not only by accident of the repository rule).
+        self.write_overlay_roots(self.root_toml("fixture") + self.root_toml("fixture", manifest="other/Cargo.toml"))
+        self.assertPolicyError(self.run_check(), "duplicate root id 'fixture'")
+
+    def test_ov_21_one_overlay_may_own_several_roots_of_its_repository(self) -> None:
+        self.add_server_workspace()
+        self.two_root_overlay()
+        policy = deps_check.load_policy(self.fx.policy, [self.fx.deps])
+        (ov,) = policy.overlays
+        self.assertEqual(ov.roots, ["fixture", "fixture-server"])
+        self.assertEqual({policy.roots[r].repo for r in ov.roots}, {"fixture/repo"})
+        # No --root: both roots of the repository are analysed, each against its own workspace and lock.
+        proc = self.fx.run(
+            "check", "--mode", "strict", "--repo", str(self.fx.repo), "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json", *self.fx.extra_args
+        )
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        by_root = {r["root"]: r for r in json.loads(proc.stdout)["roots"]}
+        self.assertEqual(sorted(by_root), ["fixture", "fixture-server"])
+        self.assertEqual(by_root["fixture"]["artifacts"]["app"]["max"], 3)
+        self.assertEqual(by_root["fixture-server"]["artifacts"]["srv"]["max"], 2)
+        for rid in by_root:
+            self.assertEqual(by_root[rid]["findings"], [], proc.stdout)
+        # Each root is still checked on its own with --root.
+        proc = self.run_check("--root", "fixture-server")
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+
+    def test_ov_22_several_roots_do_not_open_the_repository_rules(self) -> None:
+        self.add_server_workspace()
+        both = '{ name = "app", path = "crates/app" }, { name = "srv", path = "server/crates/srv" }'
+        # The same workspace twice under two ids is refused, however the path is spelled.
+        for manifest in ("Cargo.toml", "./Cargo.toml", ".\\\\Cargo.toml", "CARGO.toml", "././/Cargo.toml"):
+            self.write_overlay_roots(
+                self.root_toml("fixture", first_party=both) + self.root_toml("fixture-twin", manifest=manifest, first_party=both)
+            )
+            with self.subTest(manifest):
+                self.assertPolicyError(self.run_check(), "one workspace is one root")
+        # A public repository cannot be claimed by one of several roots (the second root here).
+        self.write_overlay_roots(
+            self.root_toml("fixture") + self.root_toml("fixture-two", repo=OverlayFixture.PUBLIC_REPO, manifest="server/Cargo.toml")
+        )
+        self.assertPolicyError(self.run_check(), "an overlay cannot claim it")
+        # A public root id cannot be reused by one of several roots.
+        self.write_overlay_roots(
+            self.root_toml("fixture") + self.root_toml(OverlayFixture.PUBLIC_ROOT, manifest="server/Cargo.toml")
+        )
+        self.assertPolicyError(self.run_check(), "cannot redefine or extend it")
+
+    def test_ov_23_an_overlay_needs_at_least_one_root(self) -> None:
+        self.write_overlay_roots("")
+        self.assertPolicyError(self.run_check(), "no roots")
+        self.write_overlay_roots("root = []\n")
+        self.assertPolicyError(self.run_check(), "no roots")
+
+    def test_ov_24_repository_slugs_are_compared_without_case_or_suffix_tricks(self) -> None:
+        pub = OverlayFixture.PUBLIC_REPO
+        for variant in (pub.upper(), pub.title(), pub + ".git", pub.upper() + ".GIT"):
+            self.write_overlay_roots(self.root_toml("fixture", repo=variant))
+            with self.subTest(variant):
+                self.assertPolicyError(self.run_check(), "an overlay cannot claim it")
+        for variant in (pub + "/", " " + pub, pub + " ", "https://github.com/" + pub, "fixture//public", "fixture/pub\u200blic", "git@github.com:" + pub, pub + "\\n", "public", ""):
+            self.write_overlay_roots(self.root_toml("fixture", repo=variant))
+            with self.subTest(repr(variant)):
+                self.assertPolicyError(self.run_check(), "plain <owner>/<name> slug")
+
+    # -- F2: malformed input is a policy error, never a traceback -------------------------------------------------
+
+    def test_ov_25_malformed_overlay_input_is_a_policy_error_not_a_traceback(self) -> None:
+        roots = self.fx.deps / "roots.toml"
+        good = roots.read_text()
+        cases = {
+            "root is an array of numbers": ("schema = 1\nroot = [1, 2]\n", "must be an array of tables"),
+            "root is one table": ('schema = 1\n[root]\nid = "x"\n', "must be an array of tables"),
+            "NUL in the manifest path": (good.replace('repo = "fixture/repo"', 'repo = "fixture/repo"\nmanifest = "a\\u0000b/Cargo.toml"'), "control character"),
+            "control character in the lock path": (good.replace('repo = "fixture/repo"', 'repo = "fixture/repo"\nlock = "a\\nb"'), "control character"),
+            "5000-deep nested array": ("schema = 1\nx = " + "[" * 5000 + "]" * 5000 + "\n", "RecursionError"),
+            "binary file": (None, "policy error"),
+        }
+        for label, (text, needle) in cases.items():
+            with self.subTest(label):
+                if text is None:
+                    roots.write_bytes(b"\x00\xff\xfe\x80 not toml")
+                else:
+                    roots.write_text(text)
+                self.assertPolicyError(self.run_check(), needle)
+        roots.write_text(good)
+        budgets = self.fx.deps / "budgets.toml"
+        good_b = budgets.read_text()
+        for label, text in {"artifact is a number": "schema = 1\nartifact = [1]\n", "artifact is a string": 'schema = 1\nartifact = "x"\n'}.items():
+            budgets.write_text(text)
+            with self.subTest(label):
+                self.assertPolicyError(self.run_check(), "must be an array of tables")
+        budgets.write_text(good_b)
+        self.assertEqual(self.run_check().returncode, deps_check.EXIT_OK)
+
+    def test_ov_26_a_hostile_manifest_in_the_checked_repository_is_a_finding_not_a_traceback(self) -> None:
+        deep = "x = " + "[" * 5000 + "]" * 5000 + "\n"
+        write(self.fx.repo / "crates" / "app" / "nested" / "Cargo.toml", deep)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("manifest-unreadable", codes(findings), out)
+
+    # -- F4, F8: output and inference ----------------------------------------------------------------------------
+
+    def test_ov_27_a_missing_repository_is_printed_in_text_mode(self) -> None:
+        empty_src = self.fx.base / "src-root"
+        empty_src.mkdir()
+        proc = self.fx.run("check", "--all", "--src-root", str(empty_src), "--mode", "strict", "--vendor-dir", str(self.fx.vendor),
+                           "--today", TODAY, *self.fx.extra_args)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertIn(f"[repo-missing] ", proc.stdout)
+        self.assertIn(f"== root {OverlayFixture.PUBLIC_ROOT}", proc.stdout)
+        self.assertIn("1 finding(s)", proc.stdout)
+
+    def test_ov_28_without_root_the_overlay_of_the_repository_is_used(self) -> None:
+        # The README's own documented invocation: no --root, the root comes from the overlay that lives in --repo.
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--vendor-dir", str(self.fx.vendor),
+                           "--today", TODAY, "--json", *self.fx.extra_args)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        (root,) = json.loads(proc.stdout)["roots"]
+        self.assertEqual(root["root"], "fixture")
+        self.assertEqual(root["artifacts"]["app"]["max"], 3)
+
+    def test_ov_29_a_root_is_inferred_from_the_remote_or_the_directory_name_for_a_public_repository(self) -> None:
+        import argparse
+
+        policy = deps_check.load_policy(self.fx.policy)  # no overlay: the one public root, repo fixture/public
+        elsewhere = self.fx.base / "checkout-with-another-name"
+        elsewhere.mkdir()
+        subprocess.run(["git", "init", "-q", str(elsewhere)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(elsewhere), "remote", "add", "origin", "git@example.invalid:fixture/public.git"], check=True, capture_output=True)
+        ns = argparse.Namespace(all=False, repo=str(elsewhere), root=None, src_root="")
+        ((root, repo),) = deps_check._resolve_targets(policy, ns)
+        self.assertEqual((root.id, repo), (OverlayFixture.PUBLIC_ROOT, elsewhere.resolve()))
+        # Without a matching remote, the directory name is the last resort.
+        named = self.fx.base / "public"
+        named.mkdir()
+        ns = argparse.Namespace(all=False, repo=str(named), root=None, src_root="")
+        ((root, repo),) = deps_check._resolve_targets(policy, ns)
+        self.assertEqual(root.id, OverlayFixture.PUBLIC_ROOT)
+        lost = self.fx.base / "unrelated"
+        lost.mkdir()
+        with self.assertRaisesRegex(deps_check.PolicyError, "cannot infer the root"):
+            deps_check._resolve_targets(policy, argparse.Namespace(all=False, repo=str(lost), root=None, src_root=""))
+
+    # -- overlay skip.toml -----------------------------------------------------------------------------------------------
+
+    def test_ov_30_an_overlay_skip_clears_a_transitive_duplicate_of_its_own_root(self) -> None:
+        self.make_transitive_duplicate()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("duplicate-version", codes(findings), out)
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+
+    def test_ov_31_an_overlay_skip_expires_and_cannot_name_a_crate_that_is_not_there(self) -> None:
+        self.make_transitive_duplicate()
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA.replace(NEAR, PAST))
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("skip-expired", codes(findings), out)
+        # An entry for a crate version that does not occur under the root is its own finding (no skip parked for later).
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA + self.SKIP_GAMMA.split("\n", 1)[1].replace('"gamma"', '"omega"'))
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"skip-unused"}, out)
+        self.assertTrue(any("omega@1.0.0" in f["message"] for f in findings), out)
+
+    def test_ov_32_an_overlay_skip_never_hides_a_direct_duplicate(self) -> None:
+        self.make_transitive_duplicate()
+        self.fx.app_deps["gamma"] = '"2"'
+        self.fx.write_app()
+        self.fx.lock()
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("duplicate-direct", codes(findings), out)
+
+    def test_ov_33_an_overlay_skip_is_refused_for_a_public_or_foreign_root_and_when_malformed(self) -> None:
+        skip = self.fx.deps / "skip.toml"
+        cases = {
+            "public root": (self.SKIP_GAMMA.replace('"fixture"', f'"{OverlayFixture.PUBLIC_ROOT}"'), "cannot add a skip to it"),
+            "unknown root": (self.SKIP_GAMMA.replace('"fixture"', '"somebody-else"'), "may name only its own roots"),
+            "no expiry": (self.SKIP_GAMMA.replace(f"expires = {NEAR}\n", ""), "missing required key 'expires'"),
+            "expiry not a date": (self.SKIP_GAMMA.replace(f"expires = {NEAR}", 'expires = "someday"'), "ISO date"),
+            "no reason": (self.SKIP_GAMMA.replace('reason = "fixture"\n', ""), "missing required key 'reason'"),
+            "blank reason": (self.SKIP_GAMMA.replace('"fixture"\nexpires', '"  "\nexpires'), "reason must not be empty"),
+            "unknown key": (self.SKIP_GAMMA + 'ruled_by = "me"\n', "unknown key"),
+            "unknown top-level key": (self.SKIP_GAMMA.replace("schema = 1\n", "schema = 1\nstray = 1\n", 1), "unknown key"),
+            "skip is not a table": ("schema = 1\nskip = [1]\n", "must be an array of tables"),
+            "wrong schema": ("schema = 2\n", "expected 'schema = 1'"),
+            "not toml": ("schema = [\n", "policy error"),
+        }
+        for label, (text, needle) in cases.items():
+            write(skip, text)
+            with self.subTest(label):
+                self.assertPolicyError(self.run_check(), needle)
+        # A skip.toml that is a symlink or a directory is never read.
+        skip.unlink()
+        (self.fx.base / "skip.moved").write_text(self.SKIP_GAMMA)
+        skip.symlink_to(self.fx.base / "skip.moved")
+        self.assertPolicyError(self.run_check(), "is a symlink")
+        skip.unlink()
+        skip.mkdir()
+        self.assertPolicyError(self.run_check(), "policy error")
+        skip.rmdir()
+        self.assertEqual(self.run_check().returncode, deps_check.EXIT_OK)
+
+    def test_ov_34_an_overlay_skip_applies_to_its_own_roots_only(self) -> None:
+        # Two overlays: the second one's skip names the first one's root. It may only name its own.
+        other = self.second_overlay(root_id="other", repo="fixture/other", artifact_id="other-app", skip=self.SKIP_GAMMA)
+        self.assertPolicyError(self.two_overlay_check(other), "may name only its own roots")
+        # Within one overlay several roots keep separate skips: a skip for one root does not clear another root's duplicate.
+        self.add_server_workspace()
+        self.two_root_overlay()
+        write(
+            self.fx.repo / "server" / "crates" / "srv" / "Cargo.toml",
+            '[package]\nname = "srv"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nalpha = "1"\ndelta = "1"\n',
+        )
+        self.fx.lock(self.fx.repo / "server" / "Cargo.toml")
+        (self.fx.deps / "budgets.toml").write_text(
+            (self.fx.deps / "budgets.toml").read_text().replace("baseline = 2\nceiling = 2", "baseline = 5\nceiling = 5")
+        )
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA)  # skips gamma 1.0.0 for "fixture", which has no duplicate
+        proc = self.run_check("--root", "fixture-server")
+        findings = [f for r in json.loads(proc.stdout)["roots"] for f in r["findings"]]
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("duplicate-version", codes(findings), proc.stdout)
+
+    def test_ov_35_an_overlay_skip_leaves_the_public_registry_and_the_public_deny_file_alone(self) -> None:
+        self.make_transitive_duplicate()
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA)
+        before = snapshot(self.fx.policy)
+        self.assertEqual(self.fx.check("strict")[0], deps_check.EXIT_OK)
+        self.assertEqual(snapshot(self.fx.policy), before)
+        public = deps_check.load_policy(self.fx.policy)
+        merged = deps_check.load_policy(self.fx.policy, [self.fx.deps])
+        self.assertEqual(public.skips, [])
+        self.assertEqual([(s.root, s.name, s.version, s.overlay) for s in merged.skips], [("fixture", "gamma", "1.0.0", True)])
+        # generate-deny without the overlay does not know the skip, and with it still refuses the public path.
+        out = self.fx.base / "deny-public.toml"
+        self.assertEqual(self.fx.run("generate-deny", "--output", str(out)).returncode, deps_check.EXIT_OK)
+        self.assertIn("skip = [\n]", out.read_text())  # the overlay's skip is not in the public file
+        self.assertPolicyError(self.fx.run("generate-deny", *self.fx.extra_args), "must write elsewhere")
+
+
+    def test_ov_36_an_overlay_skip_may_not_run_more_than_90_days_past_the_check_date(self) -> None:
+        import datetime as dt
+
+        self.make_transitive_duplicate()
+        today = dt.date.fromisoformat(TODAY)
+
+        def outcome(expires: str):
+            write(self.fx.deps / "skip.toml", self.SKIP_GAMMA.replace(NEAR, expires))
+            rc, findings, out = self.fx.check("strict")
+            return rc, codes(findings), out
+
+        for label, date, rc, expected in [
+            ("the check date", today, deps_check.EXIT_OK, set()),
+            ("90 days after", today + dt.timedelta(days=90), deps_check.EXIT_OK, set()),
+            ("91 days after", today + dt.timedelta(days=91), deps_check.EXIT_VIOLATIONS, {"skip-too-long"}),
+            ("a year after", today + dt.timedelta(days=365), deps_check.EXIT_VIOLATIONS, {"skip-too-long"}),
+            ("9999-12-31", dt.date(9999, 12, 31), deps_check.EXIT_VIOLATIONS, {"skip-too-long"}),
+            ("yesterday", today - dt.timedelta(days=1), deps_check.EXIT_VIOLATIONS, {"skip-expired"}),
+            ("a past date", dt.date.fromisoformat(PAST), deps_check.EXIT_VIOLATIONS, {"skip-expired"}),
+        ]:
+            with self.subTest(label):
+                got_rc, got_codes, out = outcome(date.isoformat())
+                self.assertEqual((got_rc, got_codes), (rc, expected), out)
+        # The window follows the check date, not the calendar: 91 days from a later --today is fine again.
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA.replace(NEAR, (today + dt.timedelta(days=91)).isoformat()))
+        proc = self.fx.run(
+            "check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor),
+            "--today", (today + dt.timedelta(days=1)).isoformat(), "--json", *self.fx.extra_args,
+        )
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout)
+        # The public skip list has no such window (its dates are reviewed in the registry itself).
+        self.fx.skips = [f'[[skip]]\nroot = "{OverlayFixture.PUBLIC_ROOT}"\nname = "gamma"\nversion = "1.0.0"\nreason = "fixture"\nexpires = 9999-12-31']
+        self.fx.write_policy()
+        deps_check.load_policy(self.fx.policy)
+
+    def test_ov_37_an_overlay_skip_needs_a_crate_present_at_two_versions(self) -> None:
+        # alpha occurs once: a skip for it would silently cover a second version added later.
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA.replace('"gamma"', '"alpha"'))
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual((rc, codes(findings)), (deps_check.EXIT_VIOLATIONS, {"skip-unused"}), out)
+        # gamma occurs once here too (no delta, so no gamma 2).
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual((rc, codes(findings)), (deps_check.EXIT_VIOLATIONS, {"skip-unused"}), out)
+        # With the duplicate present the same entry is used ...
+        self.make_transitive_duplicate()
+        self.assertEqual(self.fx.check("strict")[0], deps_check.EXIT_OK)
+        # ... but only for a version that is there: gamma occurs at 1.0.0 and 2.0.0, not at 3.0.0.
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA.replace("1.0.0", "3.0.0"))
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("skip-unused", codes(findings), out)
+        self.assertIn("duplicate-version", codes(findings), out)
+
+    def test_ov_38_a_control_character_in_a_budget_is_a_policy_error(self) -> None:
+        for label, old, new in [
+            ("package", 'package = "app"', 'package = "a\\u0000b"'),
+            ("feature", 'package = "app"', 'package = "app"\nfeatures = ["x\\u0000y"]'),
+            ("artifact id", 'id = "app"', 'id = "a\\u0000b"'),
+            ("newline in package", 'package = "app"', 'package = "a\\nb"'),
+        ]:
+            with self.subTest(label):
+                self.edit_overlay("budgets.toml", old, new)
+                self.assertPolicyError(self.run_check(), "control character")
+                self.edit_overlay("budgets.toml", new, old)
+        self.assertEqual(self.run_check().returncode, deps_check.EXIT_OK)
+        # The public budgets.toml has the same rule.
+        pub = self.fx.policy / "budgets.toml"
+        pub.write_text('schema = 1\n[[artifact]]\nid = "x"\nroot = "public-fixture"\npackage = "a\\u0000b"\nbaseline = 1\nceiling = 1\n')
+        with self.assertRaisesRegex(deps_check.PolicyError, "control character"):
+            deps_check.load_policy(self.fx.policy)
+
+    def test_ov_39_an_overlay_root_is_not_picked_by_an_unrelated_checkout(self) -> None:
+        import argparse
+
+        policy = deps_check.load_policy(self.fx.policy, [self.fx.deps])  # overlay root "fixture", repo fixture/repo
+        remote = self.fx.base / "unrelated-remote"
+        remote.mkdir()
+        subprocess.run(["git", "init", "-q", str(remote)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(remote), "remote", "add", "origin", "git@example.invalid:fixture/repo.git"], check=True, capture_output=True)
+        named = self.fx.base / "elsewhere" / "repo"
+        named.mkdir(parents=True)
+        for checkout in (remote, named):
+            with self.subTest(checkout.name), self.assertRaisesRegex(deps_check.PolicyError, "cannot infer the root"):
+                deps_check._resolve_targets(policy, argparse.Namespace(all=False, repo=str(checkout), root=None, src_root=""))
+
+
+    def test_ov_40_a_too_long_skip_is_reported_once_for_its_own_root(self) -> None:
+        import datetime as dt
+
+        self.add_server_workspace()
+        self.make_transitive_duplicate()  # delta -> gamma 2 beside alpha -> gamma 1, in the first root only (rewrites the overlay)
+        self.two_root_overlay()
+        too_long = (dt.date.fromisoformat(TODAY) + dt.timedelta(days=365)).isoformat()
+        write(self.fx.deps / "skip.toml", self.SKIP_GAMMA.replace(NEAR, too_long))
+        proc = self.fx.run(
+            "check", "--mode", "strict", "--repo", str(self.fx.repo), "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json", *self.fx.extra_args
+        )
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        by_root = {r["root"]: r for r in json.loads(proc.stdout)["roots"]}
+        self.assertEqual(sorted(by_root), ["fixture", "fixture-server"])
+        self.assertEqual([f["code"] for f in by_root["fixture"]["findings"]], ["skip-too-long"], proc.stdout)
+        self.assertEqual(by_root["fixture-server"]["findings"], [], proc.stdout)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is required for the ratchet tests")
+class OverlayRatchet(unittest.TestCase):
+    """The overlay's budgets ratchet in the private repository that holds them: a repository cannot raise its own ceiling."""
+
+    ROOTS = """
+    schema = 1
+    [[root]]
+    id = "private-fixture"
+    repo = "example/private"
+    targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+    first_party = [{ name = "priv", path = "." }]
+    """
+    BUDGETS = """
+    schema = 1
+    [[artifact]]
+    id = "priv-bin"
+    root = "private-fixture"
+    package = "priv"
+    baseline = 20
+    ceiling = 20
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-overlay-ratchet-")
+        self.top = Path(self._tmp.name)
+        _git(self.top, "init", "-q", "-b", "main")
+        (self.top / "README").write_text("no overlay yet\n")
+        _git(self.top, "add", "README")
+        _git(self.top, "commit", "-q", "-m", "before overlay")
+        self.pre = _git(self.top, "rev-parse", "HEAD")
+        shutil.copytree(REPO_ROOT / "policy", self.top / "policy")
+        write(self.top / "deps" / "roots.toml", self.ROOTS)
+        write(self.top / "deps" / "budgets.toml", self.BUDGETS)
+        self.budgets = self.top / "deps" / "budgets.toml"
+        _git(self.top, "add", "policy", "deps")
+        _git(self.top, "commit", "-q", "-m", "policy and overlay")
+        self.base = _git(self.top, "rev-parse", "HEAD")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def ratchet(self, base: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(CHECKER), "--policy-dir", str(self.top / "policy"), "ratchet", "--base", base,
+             "--overlay", str(self.top / "deps")],
+            capture_output=True, text=True, cwd=self.top,
+        )
+
+    def edit(self, old: str, new: str) -> None:
+        text = self.budgets.read_text()
+        self.assertIn(old, text)
+        self.budgets.write_text(text.replace(old, new, 1))
+
+    def test_unchanged_and_lowered_pass_and_the_overlay_is_reported(self) -> None:
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        self.assertIn("(overlay", proc.stdout)
+        self.edit("ceiling = 20", "ceiling = 19")
+        self.assertEqual(self.ratchet(self.base).returncode, deps_check.EXIT_OK)
+
+    def test_a_raised_overlay_ceiling_fails(self) -> None:
+        self.edit("baseline = 20\nceiling = 20", "baseline = 25\nceiling = 25")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("priv-bin ceiling raised 20 -> 25", proc.stdout)
+
+    def test_a_removed_overlay_artifact_fails(self) -> None:
+        self.budgets.write_text("schema = 1\n")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("priv-bin was removed", proc.stdout)
+
+    def test_a_new_overlay_artifact_needs_a_ruling(self) -> None:
+        extra = '\n[[artifact]]\nid = "newbie"\nroot = "private-fixture"\npackage = "priv"\nbaseline = 5\nceiling = 5\n'
+        self.budgets.write_text(self.budgets.read_text() + extra)
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("newbie is new", proc.stdout)
+
+    def test_an_overlay_absent_at_the_base_has_nothing_to_ratchet(self) -> None:
+        proc = self.ratchet(self.pre)
+        self.assertIn("does not exist there", proc.stdout)
+
+
+
 def _git(cwd: Path, *args: str) -> str:
     cmd = ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *args]
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"})
@@ -857,6 +1738,86 @@ class Units(unittest.TestCase):
                 (pol / "budgets.toml").write_text(mutated)
                 with self.assertRaises(deps_check.PolicyError, msg=new):
                     deps_check.load_policy(pol)
+
+    def test_public_registry_names_only_public_line_roots(self) -> None:
+        # Adding a root to the public registry is a deliberate edit: a private repository carries its own roots in its own
+        # deps/ overlay, so it never needs a line here. Update this set only for a repository that is public.
+        policy = deps_check.load_policy(REPO_ROOT / "policy")
+        self.assertEqual(
+            set(policy.roots),
+            {"benixos", "identity-kit", "storage-kit", "message-kit", "fabric-kit", "errand-kit", "inference-kit", "substrate-kit"},
+        )
+        self.assertTrue(all(r.overlay_repo is None for r in policy.roots.values()))
+        self.assertEqual(policy.overlays, [])
+        self.assertEqual(policy.exceptions, [])
+
+    def test_own_repo_path_rejects_escapes(self) -> None:
+        for bad in ("../x", "a/../b", "/abs", "C:/x", "", "  ", "..\\x", "a\\..\\b", "\\abs", "a\x00b", "a\nb", "./../x"):
+            with self.assertRaises(deps_check.PolicyError, msg=bad):
+                deps_check._own_repo_path(bad, "t")
+        for ok in (".", "crates/app", "rust/Cargo.toml", "./rust"):
+            deps_check._own_repo_path(ok, "t")
+
+    def test_every_target_rustc_knows_is_a_plain_triple(self) -> None:
+        # The snapshot is `rustc --print target-list` of rustc 1.98.1 (330 targets); the live list is checked too when rustc exists.
+        snapshot = (HERE / "rustc_target_list.txt").read_text().split()
+        self.assertEqual(len(snapshot), 330)
+        live = []
+        if shutil.which("rustc"):
+            live = subprocess.run(["rustc", "--print", "target-list"], capture_output=True, text=True, check=True).stdout.split()
+        every = sorted(set(snapshot) | set(live))
+        self.assertEqual([t for t in every if not deps_check._is_target(t)], [])
+        # ... and they all load as one root's targets next to the four counted ones.
+        with tempfile.TemporaryDirectory() as d:
+            pol = Path(d) / "policy"
+            shutil.copytree(REPO_ROOT / "policy", pol)
+            roots = (pol / "roots.toml").read_text()
+            extra = [t for t in every if t not in COUNTED_TARGETS]
+            marker = 'id = "identity-kit"'
+            head, tail = roots.split(marker, 1)
+            tail = tail.replace('"x86_64-apple-darwin",\n]', '"x86_64-apple-darwin",\n' + "".join(f'    "{t}",\n' for t in extra) + "]", 1)
+            (pol / "roots.toml").write_text(head + marker + tail)
+            self.assertEqual(deps_check.load_policy(pol).roots["identity-kit"].targets[4:], extra)
+
+    def test_hostile_targets_are_not_plain_triples(self) -> None:
+        for bad in (
+            "-Zunstable-options", "--config=build.rustc-wrapper=x", "-x86_64-unknown-linux-gnu", "a-b-c.json", "a-b-c.JSON", "a-b-..",
+            "a-b-.", "a-.-.", "a-b-.c", "a-b.-c", "a-b-c.", ".a-b-c", "a-b-c..d", "a" * 65, "x86_64-unknown-linux-gnu" + "u" * 41,
+            "abc", "a-b-c-d-e", "", "-", "a--b", "a-b-c\n", "a-b-c\x00", "a b-c-d", "a-b-c=d", 'a-b-"c"', "a-b/c-d", "a-b-c;ls",
+            "\u0430-b-c", "a-b-c" + "d" * 1_000_000,
+        ):
+            with self.subTest(bad[:30]):
+                self.assertFalse(deps_check._is_target(bad))
+        for ok in ("a-b", "a-b-c", "a-b-c-d", "wasm32-wasip2", "avr-none", "thumbv8m.base-none-eabi", "a" * 20 + "-" + "b" * 43):
+            self.assertTrue(deps_check._is_target(ok), ok)
+
+    def test_the_check_date_is_utc_whatever_the_time_zone(self) -> None:
+        import datetime as dt
+        import time
+        from unittest import mock
+
+        if not hasattr(time, "tzset"):
+            self.skipTest("tzset is POSIX only")
+        old_tz = os.environ.get("TZ")
+        try:
+            # UTC+14 and UTC-12 are 26 hours apart: at any instant at least one of them is on another calendar date than UTC.
+            for zone in ("Pacific/Kiritimati", "Etc/GMT+12", "UTC"):
+                os.environ["TZ"] = zone
+                time.tzset()
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("DEPS_CHECK_TODAY", None)
+                    for _ in range(3):  # retry across a UTC midnight
+                        before = dt.datetime.now(dt.timezone.utc).date()
+                        got = deps_check._today(None)
+                        if before == dt.datetime.now(dt.timezone.utc).date():
+                            break
+                    self.assertEqual(got, before, zone)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
 
     def test_committed_policy_loads(self) -> None:
         policy = deps_check.load_policy(REPO_ROOT / "policy")

@@ -15,6 +15,9 @@ Subcommands
   bom             emit a CycloneDX 1.5 JSON bill of materials with tiers and checksums
   ratchet         prove budgets.toml only ratcheted down against a git ref (fails closed on a bad ref)
 
+--overlay <repo>/deps (on every subcommand that reads roots) merges a private repository's own roots.toml, budgets.toml
+and optional skip.toml, so the public registry never names a private repository. See README.md, "Overlays".
+
 Rules (DEP-1 to DEP-12) are described in README.md.
 """
 from __future__ import annotations
@@ -26,6 +29,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -65,6 +69,26 @@ SYMLINK_GUARDED = frozenset({".cargo", "Cargo.toml", "Cargo.lock"})
 EXIT_OK = 0
 EXIT_VIOLATIONS = 1
 EXIT_ERROR = 2
+
+# The counted host profiles: every root names these, and every budget is the maximum over them.
+REQUIRED_TARGETS = (
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+)
+# A target is handed to cargo, so it must be a plain target triple and can never look like an option: two to four
+# dash-separated words of [a-z0-9_] (a dot only inside a word, the first word included), at most 64 characters, never a
+# `.json` target file. It cannot start with '-' and cannot contain '=', a quote or whitespace. Matched with fullmatch,
+# never `$`, which also accepts a trailing newline. Every entry of `rustc --print target-list` fits.
+_WORD = r"[a-z0-9_]+(?:\.[a-z0-9_]+)*"
+_TARGET_RE = re.compile(rf"{_WORD}(?:-{_WORD}){{1,3}}")
+_TARGET_MAX_LEN = 64
+# An overlay skip may name a date at most this many days after the check date (UTC today): it is the one relaxation a
+# repository can grant itself, so it must be re-dated and re-reviewed.
+OVERLAY_SKIP_MAX_DAYS = 90
+# What a parser can raise on a hostile or broken TOML file besides a syntax error (a 5000-deep array is a RecursionError).
+_TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError, RecursionError)
 
 
 class PolicyError(Exception):
@@ -120,6 +144,40 @@ def _str_list(table: dict, key: str, where: str, default=None) -> list[str]:
     return list(val)
 
 
+def _no_control(value, where: str) -> None:
+    """A string handed to cargo or used as a key never carries a NUL or another control character."""
+    if isinstance(value, str) and any(ord(c) < 32 for c in value):
+        raise PolicyError(f"{where}: {value[:40]!r} contains a control character")
+
+
+def _tables(doc: dict, key: str, where: str) -> list[dict]:
+    """``[[key]]`` of a policy file: an array of tables, anything else (``key = [1, 2]``, ``[key]``) is a policy error."""
+    val = doc.get(key, [])
+    if not isinstance(val, list) or not all(isinstance(t, dict) for t in val):
+        raise PolicyError(f"{where}: '{key}' must be an array of tables ([[{key}]])")
+    return val
+
+
+def _is_target(t: str) -> bool:
+    return len(t) <= _TARGET_MAX_LEN and not t.endswith(".json") and _TARGET_RE.fullmatch(t) is not None
+
+
+def _targets(table: dict, where: str) -> list[str]:
+    """A root's counted targets. They are passed to ``cargo --target``, so a value that is not a plain target triple is
+    refused (never reaches cargo), and the list may not be empty or leave out a counted target: a narrowed list would
+    lower the measured maximum and switch a budget off."""
+    targets = _str_list(table, "targets", where)
+    for t in targets:
+        if not _is_target(t):
+            raise PolicyError(f"{where}: target {t[:80]!r} is not a plain target triple (it is passed to cargo, so it cannot look like an option)")
+    if len(set(targets)) != len(targets):
+        raise PolicyError(f"{where}: targets repeats a triple")
+    missing = [t for t in REQUIRED_TARGETS if t not in targets]
+    if missing:
+        raise PolicyError(f"{where}: targets must contain the counted triples {list(REQUIRED_TARGETS)}; missing {missing}")
+    return targets
+
+
 def _date(val, where: str) -> _dt.date:
     if isinstance(val, _dt.date) and not isinstance(val, _dt.datetime):
         return val
@@ -154,6 +212,10 @@ class Root:
     targets: list[str]
     first_party: dict[str, str]  # relative dir -> package name
     measured_at: str = ""
+    # Set only for a root that comes from a private repository's own deps/ overlay: that repository's directory.
+    # A public-registry root is resolved from --repo or --src-root; an overlay root is always checked where it lives.
+    overlay_repo: Path | None = None
+    overlay_dir: Path | None = None
 
 
 @dataclass
@@ -222,6 +284,17 @@ class SkipEntry:
     root: str
     reason: str
     expires: _dt.date
+    overlay: bool = False  # from a private repository's own deps/skip.toml (see _merge_overlay)
+
+
+@dataclass
+class Overlay:
+    """A private repository's own roots and budgets (--overlay <repo>/deps). It never edits the public registry."""
+
+    dir: Path  # <repo>/deps
+    repo: Path  # <repo>
+    roots: list[str]
+    artifacts: list[str]
 
 
 @dataclass
@@ -237,6 +310,7 @@ class Policy:
     native_deny: list[NativeRule]
     skips: list[SkipEntry]
     policy_dir: Path
+    overlays: list[Overlay] = field(default_factory=list)
 
 
 def _load_toml(path: Path) -> dict:
@@ -245,41 +319,93 @@ def _load_toml(path: Path) -> dict:
             data = tomllib.load(fh)
     except FileNotFoundError:
         raise PolicyError(f"{path}: policy file missing") from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-        raise PolicyError(f"{path}: {exc}") from None
+    except _TOML_ERRORS as exc:
+        raise PolicyError(f"{path}: {type(exc).__name__}: {exc}") from None
     if data.get("schema") != SCHEMA:
         raise PolicyError(f"{path}: expected 'schema = {SCHEMA}'")
     return data
 
 
-def load_policy(policy_dir: Path) -> Policy:
+def _parse_root(r: dict, where: str) -> Root:
+    _only(r, {"id", "repo", "manifest", "lock", "targets", "first_party", "measured_at"}, where)
+    fp: dict[str, str] = {}
+    for j, m in enumerate(_req(r, "first_party", list, where)):
+        w2 = f"{where} first_party[{j}]"
+        if not isinstance(m, dict):
+            raise PolicyError(f"{w2}: must be a table {{ name, path }}")
+        _only(m, {"name", "path"}, w2)
+        p = _norm_rel(_req(m, "path", str, w2))
+        fp[p] = _req(m, "name", str, w2)
+    return Root(
+        id=_req(r, "id", str, where),
+        repo=_req(r, "repo", str, where),
+        manifest=_opt_str(r, "manifest", where, "Cargo.toml"),
+        lock=_opt_str(r, "lock", where, "Cargo.lock"),
+        targets=_targets(r, where),
+        first_party=fp,
+        measured_at=_opt_str(r, "measured_at", where),
+    )
+
+
+def _parse_artifact(a: dict, where: str) -> Artifact:
+    _only(
+        a,
+        {"id", "root", "package", "features", "no_default_features", "privileged", "baseline", "ceiling", "note", "ruled_by"},
+        where,
+    )
+    _opt_str(a, "note", where)
+    for key in ("package", "id", "root"):
+        _no_control(a.get(key), f"{where} {key}")
+    for feat in a.get("features", []) if isinstance(a.get("features"), list) else []:
+        _no_control(feat, f"{where} features")
+    art = Artifact(
+        id=_req(a, "id", str, where),
+        root=_req(a, "root", str, where),
+        package=_req(a, "package", str, where),
+        features=_str_list(a, "features", where, default=[]),
+        no_default_features=_bool(a, "no_default_features", where),
+        privileged=_bool(a, "privileged", where),
+        baseline=_req(a, "baseline", int, where),
+        ceiling=_req(a, "ceiling", int, where),
+        ruled_by=_opt_str(a, "ruled_by", where).strip(),
+    )
+    if art.ceiling > art.baseline:
+        raise PolicyError(
+            f"{where}: ceiling {art.ceiling} exceeds baseline {art.baseline}; budgets are ratchet-only (DEP-8)"
+        )
+    if art.ceiling < 0:
+        raise PolicyError(f"{where}: ceiling must be >= 0")
+    return art
+
+
+def _parse_skip(s: dict, where: str) -> SkipEntry:
+    _only(s, {"name", "version", "root", "reason", "expires"}, where)
+    reason = _req(s, "reason", str, where).strip()
+    if not reason:
+        raise PolicyError(f"{where}: reason must not be empty")
+    return SkipEntry(
+        name=_req(s, "name", str, where),
+        version=_req(s, "version", str, where),
+        root=_req(s, "root", str, where),
+        reason=reason,
+        expires=_date(_req(s, "expires", (str, _dt.date), where), where),
+    )
+
+
+def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()) -> Policy:
+    """Load the public registry from ``policy_dir``, then merge each ``--overlay <repo>/deps`` (roots, budgets and skips only).
+
+    The public files are validated against the public roots alone, so they can never name an overlay root and the
+    public registry loads identically with or without overlays."""
     policy_dir = Path(policy_dir)
     roots_doc = _load_toml(policy_dir / "roots.toml")
     _only(roots_doc, {"schema", "root"}, "roots.toml")
     roots: dict[str, Root] = {}
-    for i, r in enumerate(roots_doc.get("root", [])):
-        where = f"roots.toml root[{i}]"
-        _only(r, {"id", "repo", "manifest", "lock", "targets", "first_party", "measured_at"}, where)
-        rid = _req(r, "id", str, where)
-        if rid in roots:
-            raise PolicyError(f"{where}: duplicate root id {rid!r}")
-        fp: dict[str, str] = {}
-        for j, m in enumerate(_req(r, "first_party", list, where)):
-            w2 = f"{where} first_party[{j}]"
-            if not isinstance(m, dict):
-                raise PolicyError(f"{w2}: must be a table {{ name, path }}")
-            _only(m, {"name", "path"}, w2)
-            p = _norm_rel(_req(m, "path", str, w2))
-            fp[p] = _req(m, "name", str, w2)
-        roots[rid] = Root(
-            id=rid,
-            repo=_req(r, "repo", str, where),
-            manifest=_opt_str(r, "manifest", where, "Cargo.toml"),
-            lock=_opt_str(r, "lock", where, "Cargo.lock"),
-            targets=_str_list(r, "targets", where),
-            first_party=fp,
-            measured_at=_opt_str(r, "measured_at", where),
-        )
+    for i, r in enumerate(_tables(roots_doc, "root", "roots.toml")):
+        root = _parse_root(r, f"roots.toml root[{i}]")
+        if root.id in roots:
+            raise PolicyError(f"roots.toml root[{i}]: duplicate root id {root.id!r}")
+        roots[root.id] = root
     if not roots:
         raise PolicyError("roots.toml: no roots")
 
@@ -287,42 +413,20 @@ def load_policy(policy_dir: Path) -> Policy:
     _only(budgets_doc, {"schema", "artifact"}, "budgets.toml")
     artifacts: list[Artifact] = []
     seen_art: set[str] = set()
-    for i, a in enumerate(budgets_doc.get("artifact", [])):
+    for i, a in enumerate(_tables(budgets_doc, "artifact", "budgets.toml")):
         where = f"budgets.toml artifact[{i}]"
-        _only(
-            a,
-            {"id", "root", "package", "features", "no_default_features", "privileged", "baseline", "ceiling", "note", "ruled_by"},
-            where,
-        )
-        _opt_str(a, "note", where)
-        art = Artifact(
-            id=_req(a, "id", str, where),
-            root=_req(a, "root", str, where),
-            package=_req(a, "package", str, where),
-            features=_str_list(a, "features", where, default=[]),
-            no_default_features=_bool(a, "no_default_features", where),
-            privileged=_bool(a, "privileged", where),
-            baseline=_req(a, "baseline", int, where),
-            ceiling=_req(a, "ceiling", int, where),
-            ruled_by=_opt_str(a, "ruled_by", where).strip(),
-        )
+        art = _parse_artifact(a, where)
         if art.id in seen_art:
             raise PolicyError(f"{where}: duplicate artifact id {art.id!r}")
         seen_art.add(art.id)
         if art.root not in roots:
             raise PolicyError(f"{where}: unknown root {art.root!r}")
-        if art.ceiling > art.baseline:
-            raise PolicyError(
-                f"{where}: ceiling {art.ceiling} exceeds baseline {art.baseline}; budgets are ratchet-only (DEP-8)"
-            )
-        if art.ceiling < 0:
-            raise PolicyError(f"{where}: ceiling must be >= 0")
         artifacts.append(art)
 
     found_doc = _load_toml(policy_dir / "foundation.toml")
     _only(found_doc, {"schema", "crate"}, "foundation.toml")
     foundation: dict[tuple[str, str], FoundationEntry] = {}
-    for i, c in enumerate(found_doc.get("crate", [])):
+    for i, c in enumerate(_tables(found_doc, "crate", "foundation.toml")):
         where = f"foundation.toml crate[{i}]"
         _only(
             c,
@@ -350,7 +454,7 @@ def load_policy(policy_dir: Path) -> Policy:
     exc_doc = _load_toml(policy_dir / "exceptions.toml")
     _only(exc_doc, {"schema", "exception", "patch"}, "exceptions.toml")
     exceptions: list[Exception_] = []
-    for i, x in enumerate(exc_doc.get("exception", [])):
+    for i, x in enumerate(_tables(exc_doc, "exception", "exceptions.toml")):
         where = f"exceptions.toml exception[{i}]"
         _only(
             x,
@@ -382,7 +486,7 @@ def load_policy(policy_dir: Path) -> Policy:
             )
         )
     patches: list[PatchException] = []
-    for i, x in enumerate(exc_doc.get("patch", [])):
+    for i, x in enumerate(_tables(exc_doc, "patch", "exceptions.toml")):
         where = f"exceptions.toml patch[{i}]"
         _only(x, {"root", "manifest", "package", "reason", "expires", "ruled_by"}, where)
         reason = _req(x, "reason", str, where).strip()
@@ -406,7 +510,7 @@ def load_policy(policy_dir: Path) -> Policy:
     nat_allow, nat_deny = [], []
     for kind, out in (("allow", nat_allow), ("deny", nat_deny)):
         allowed_keys = {"name", "reason", "versions", "forbid_build_dependencies", "forbid_features"} if kind == "allow" else {"name", "reason", "versions"}
-        for i, n in enumerate(nat_doc.get(kind, [])):
+        for i, n in enumerate(_tables(nat_doc, kind, "native.toml")):
             where = f"native.toml {kind}[{i}]"
             _only(n, allowed_keys, where)
             reason = _req(n, "reason", str, where).strip()
@@ -425,24 +529,17 @@ def load_policy(policy_dir: Path) -> Policy:
     skip_doc = _load_toml(policy_dir / "skip.toml")
     _only(skip_doc, {"schema", "skip"}, "skip.toml")
     skips: list[SkipEntry] = []
-    for i, s in enumerate(skip_doc.get("skip", [])):
+    for i, s in enumerate(_tables(skip_doc, "skip", "skip.toml")):
         where = f"skip.toml skip[{i}]"
-        _only(s, {"name", "version", "root", "reason", "expires"}, where)
-        reason = _req(s, "reason", str, where).strip()
-        if not reason:
-            raise PolicyError(f"{where}: reason must not be empty")
-        root = _req(s, "root", str, where)
-        if root not in roots:
-            raise PolicyError(f"{where}: unknown root {root!r}")
-        skips.append(
-            SkipEntry(
-                name=_req(s, "name", str, where),
-                version=_req(s, "version", str, where),
-                root=root,
-                reason=reason,
-                expires=_date(_req(s, "expires", (str, _dt.date), where), where),
-            )
-        )
+        entry_ = _parse_skip(s, where)
+        if entry_.root not in roots:
+            raise PolicyError(f"{where}: unknown root {entry_.root!r}")
+        skips.append(entry_)
+
+    public_roots = dict(roots)  # public skip and exception entries were validated against these alone
+    loaded: list[Overlay] = []
+    for ov in overlays:
+        loaded.append(_merge_overlay(Path(ov), public_roots, roots, artifacts, seen_art, skips))
 
     return Policy(
         roots=roots,
@@ -456,7 +553,148 @@ def load_policy(policy_dir: Path) -> Policy:
         native_deny=nat_deny,
         skips=skips,
         policy_dir=policy_dir,
+        overlays=loaded,
     )
+
+
+# --------------------------------------------------------------------------- overlays
+
+# The rulings are crates.io facts and stay in the public registry: an overlay carries only its own repository's roots and
+# budgets, plus an optional skip.toml for transitive duplicates under its own roots. A private repository must never be able
+# to allow a crate, an exception or a native crate for itself.
+OVERLAY_DIRNAME = "deps"
+OVERLAY_FILES = ("roots.toml", "budgets.toml")
+OVERLAY_OPTIONAL = ("skip.toml",)
+OVERLAY_FORBIDDEN = ("foundation.toml", "exceptions.toml", "native.toml")
+# An overlay's `repo` is a plain owner/name slug (it is a label, but it is also what the public-repo claim check compares).
+_REPO_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _own_repo_path(value, where: str) -> None:
+    """A path an overlay names must stay inside that overlay's own repository: relative, with no '..' segment."""
+    if not isinstance(value, str):
+        raise PolicyError(f"{where}: must be a string")
+    v = value.strip().replace("\\", "/")
+    if any(ord(c) < 32 for c in v):
+        raise PolicyError(f"{where}: {value!r} contains a control character")
+    if not v or v.startswith("/") or re.match(r"^[A-Za-z]:", v) or ".." in v.split("/"):
+        raise PolicyError(f"{where}: {value!r} must be a relative path inside the overlay's own repository")
+
+
+def _repo_key(slug: str) -> str:
+    """The identity of a repository slug for the claim check: case-insensitive, without a trailing `.git`."""
+    return slug.lower().removesuffix(".git")
+
+
+def _manifest_key(manifest: str) -> str:
+    return posixpath.normpath(manifest.strip().replace("\\", "/")).lower()
+
+
+def _merge_overlay(
+    arg: Path,
+    public_roots: dict[str, Root],
+    roots: dict[str, Root],
+    artifacts: list[Artifact],
+    seen_art: set[str],
+    skips: list[SkipEntry],
+) -> Overlay:
+    """Merge one ``<repo>/deps`` overlay into the policy. Everything here fails closed.
+
+    The overlay can add roots (several for its one repository: a library workspace and an app-server workspace, say),
+    budgets and transitive skips for its own repository. It can never redefine or extend a public root, claim a public
+    repository or one that another overlay owns, attach a budget or skip to a public root, name a path outside its own
+    repository, or carry a Foundation, exception or native ruling."""
+    where = f"overlay {arg}"
+    if os.path.islink(arg):
+        raise PolicyError(f"{where}: a symlinked overlay directory is never read through (fail closed)")
+    if not arg.is_dir():
+        raise PolicyError(f"{where}: not a directory")
+    d = arg.resolve()
+    if d.name != OVERLAY_DIRNAME:
+        raise PolicyError(f"{where}: must be a repository's {OVERLAY_DIRNAME}/ directory (--overlay <repo>/{OVERLAY_DIRNAME})")
+    for name in OVERLAY_FORBIDDEN:
+        if os.path.lexists(d / name):
+            raise PolicyError(
+                f"{where}: carries {name}; an overlay may hold only {', '.join(OVERLAY_FILES + OVERLAY_OPTIONAL)}. "
+                "The Foundation list, exceptions and native rulings stay in the public registry"
+            )
+    for name in OVERLAY_FILES + OVERLAY_OPTIONAL:
+        if os.path.islink(d / name):
+            raise PolicyError(f"{where}: {name} is a symlink; never read through (fail closed)")
+
+    roots_doc = _load_toml(d / "roots.toml")
+    _only(roots_doc, {"schema", "root"}, f"{where} roots.toml")
+    own: list[Root] = []
+    own_manifests: dict[tuple[str, str], str] = {}
+    for i, r in enumerate(_tables(roots_doc, "root", f"{where} roots.toml")):
+        w = f"{where} roots.toml root[{i}]"
+        for key in ("manifest", "lock"):
+            if key in r:
+                _own_repo_path(r[key], f"{w} {key}")
+        for j, m in enumerate(r.get("first_party", []) if isinstance(r.get("first_party"), list) else []):
+            if isinstance(m, dict) and "path" in m:
+                _own_repo_path(m["path"], f"{w} first_party[{j}] path")
+        root = _parse_root(r, w)
+        if not _REPO_SLUG_RE.fullmatch(root.repo):
+            raise PolicyError(f"{w}: repo {root.repo!r} must be a plain <owner>/<name> slug")
+        if root.id in public_roots:
+            raise PolicyError(f"{w}: root id {root.id!r} is a public-registry root; an overlay cannot redefine or extend it")
+        if root.id in roots or any(root.id == x.id for x in own):
+            raise PolicyError(f"{w}: duplicate root id {root.id!r}")
+        # One overlay may own several roots of its repository, but never a repository the public registry or another
+        # overlay already owns (`roots` holds the public roots and the roots of the overlays merged before this one).
+        clash = next((x.id for x in roots.values() if _repo_key(x.repo) == _repo_key(root.repo)), None)
+        if clash is not None:
+            raise PolicyError(f"{w}: repo {root.repo!r} is already registered as root {clash!r}; an overlay cannot claim it")
+        # ... and never the same workspace twice under two ids.
+        mk = (_repo_key(root.repo), _manifest_key(root.manifest))
+        if mk in own_manifests:
+            raise PolicyError(f"{w}: repo {root.repo!r} manifest {root.manifest!r} is already root {own_manifests[mk]!r}; one workspace is one root")
+        own_manifests[mk] = root.id
+        root.overlay_repo = d.parent
+        root.overlay_dir = d
+        own.append(root)
+    if not own:
+        raise PolicyError(f"{where} roots.toml: no roots")
+
+    budgets_doc = _load_toml(d / "budgets.toml")
+    _only(budgets_doc, {"schema", "artifact"}, f"{where} budgets.toml")
+    own_ids = {r.id for r in own}
+    new_arts: list[Artifact] = []
+    for i, a in enumerate(_tables(budgets_doc, "artifact", f"{where} budgets.toml")):
+        w = f"{where} budgets.toml artifact[{i}]"
+        art = _parse_artifact(a, w)
+        if art.id in seen_art:
+            raise PolicyError(f"{w}: duplicate artifact id {art.id!r} (artifact ids are unique across the registry and every overlay)")
+        if art.root in public_roots:
+            raise PolicyError(f"{w}: root {art.root!r} is a public-registry root; an overlay cannot add a budget to it")
+        if art.root not in own_ids:
+            raise PolicyError(f"{w}: unknown root {art.root!r} (an overlay budget may name only its own roots)")
+        seen_art.add(art.id)
+        new_arts.append(art)
+
+    # skip.toml (optional): dated skips of TRANSITIVE duplicates, for this overlay's own roots only. A direct crate can
+    # never be skipped (the checker reports duplicate-direct whatever is listed), and an entry that names a crate that does
+    # not occur under its root is a finding (skip-unused), so a skip cannot be parked for later.
+    new_skips: list[SkipEntry] = []
+    if os.path.lexists(d / "skip.toml"):
+        skip_doc = _load_toml(d / "skip.toml")
+        _only(skip_doc, {"schema", "skip"}, f"{where} skip.toml")
+        for i, sk in enumerate(_tables(skip_doc, "skip", f"{where} skip.toml")):
+            w = f"{where} skip.toml skip[{i}]"
+            entry_ = _parse_skip(sk, w)
+            if entry_.root in public_roots:
+                raise PolicyError(f"{w}: root {entry_.root!r} is a public-registry root; an overlay cannot add a skip to it")
+            if entry_.root not in own_ids:
+                raise PolicyError(f"{w}: unknown root {entry_.root!r} (an overlay skip may name only its own roots)")
+            entry_.overlay = True
+            new_skips.append(entry_)
+
+    for r in own:
+        roots[r.id] = r
+    artifacts.extend(new_arts)
+    skips.extend(new_skips)
+    return Overlay(dir=d, repo=d.parent, roots=[r.id for r in own], artifacts=[a.id for a in new_arts])
 
 
 def _norm_rel(p: str) -> str:
@@ -568,6 +806,10 @@ def run_cargo_tree(
     no_default_features: bool = False,
     vendor_dir: Path | None = None,
 ) -> list[Node]:
+    for t in targets:
+        # Belt and braces: roots are validated when loaded, and nothing option-shaped may ever reach cargo.
+        if not _is_target(t):
+            raise PolicyError(f"target {t[:80]!r} is not a plain target triple; refusing to pass it to cargo")
     cmd = ["cargo", "tree", "--manifest-path", str(manifest), "--locked", "--offline"]
     if workspace:
         cmd.append("--workspace")
@@ -579,7 +821,7 @@ def run_cargo_tree(
         cmd += ["-F", ",".join(features)]
     cmd += ["-e", edges, "--no-dedupe", "--prefix", "indent", "--format", "{p}|{f}", "--charset", "utf8"]
     for t in targets:
-        cmd += ["--target", t]
+        cmd.append(f"--target={t}")
     if vendor_dir is not None:
         cmd += [
             "--config", 'source.crates-io.replace-with="deps-check-vendored"',
@@ -615,8 +857,8 @@ def load_lock(path: Path) -> list[LockPkg]:
     try:
         with path.open("rb") as fh:
             doc = tomllib.load(fh)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-        raise LockError(f"unreadable: {exc}") from None
+    except _TOML_ERRORS as exc:
+        raise LockError(f"unreadable: {type(exc).__name__}: {exc}") from None
     pkgs = doc.get("package", [])
     if not isinstance(pkgs, list):
         raise LockError("[[package]] must be an array of tables")
@@ -996,8 +1238,8 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
         try:
             with mf.open("rb") as fh:
                 doc = tomllib.load(fh)
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-            f.append(Finding("manifest-unreadable", rid, f"{rel}: {exc}; refusing (fail closed)"))
+        except _TOML_ERRORS as exc:
+            f.append(Finding("manifest-unreadable", rid, f"{rel}: {type(exc).__name__}: {exc}; refusing (fail closed)"))
             continue
         for tbl_name, tbl in _dep_tables(doc):
             for dep, spec in tbl.items():
@@ -1034,8 +1276,8 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
         rel = cfg.relative_to(repo).as_posix()
         try:
             doc = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-            f.append(Finding("cargo-config", rid, f"{rel}: unreadable ({exc}); refusing (fail closed)"))
+        except _TOML_ERRORS as exc:
+            f.append(Finding("cargo-config", rid, f"{rel}: unreadable ({type(exc).__name__}: {exc}); refusing (fail closed)"))
             continue
         for k in FORBIDDEN_CONFIG_KEYS:
             if k in doc:
@@ -1049,6 +1291,17 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
         for rel_dir, name in sorted(root.first_party.items()):
             if not codeowners_covers(rules, rel_dir, _member_files(repo, rel_dir)):
                 f.append(Finding("codeowners", rid, f"first-party member {name} ({rel_dir}) is not covered by CODEOWNERS", name))
+        if root.overlay_dir is not None:
+            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME
+            if not codeowners_covers(rules, rel, _member_files(repo, rel)):
+                f.append(
+                    Finding(
+                        "codeowners",
+                        rid,
+                        f"the overlay {rel}/ is not covered by CODEOWNERS; a repository that anyone can edit would set its own policy (DEP-1, DEP-9)",
+                        rel,
+                    )
+                )
     return f
 
 
@@ -1215,7 +1468,30 @@ def analyse_root(
         _check_crate(policy, root, info, findings, today)
 
     _check_duplicates(policy, root, crates, findings, today)
+    versions_of: dict[str, int] = {}
+    for name, _ver in crates:
+        versions_of[name] = versions_of.get(name, 0) + 1
     for s in policy.skips:
+        if s.overlay and s.root == root.id:
+            # A skip only means something for a crate that occurs here at a second version.
+            if (s.name, s.version) not in crates or versions_of.get(s.name, 0) < 2:
+                findings.append(
+                    Finding(
+                        "skip-unused",
+                        root.id,
+                        f"overlay skip.toml {s.name}@{s.version}: the crate does not occur under this root at two versions; remove it (DEP-4)",
+                        f"{s.name}@{s.version}",
+                    )
+                )
+            if s.expires > today + _dt.timedelta(days=OVERLAY_SKIP_MAX_DAYS):
+                findings.append(
+                    Finding(
+                        "skip-too-long",
+                        root.id,
+                        f"overlay skip.toml {s.name}@{s.version} expires {s.expires.isoformat()}, more than {OVERLAY_SKIP_MAX_DAYS} days after {today.isoformat()}; re-date it (DEP-4)",
+                        f"{s.name}@{s.version}",
+                    )
+                )
         if s.root == root.id and s.expires < today:
             findings.append(Finding("skip-expired", root.id, f"skip.toml {s.name}@{s.version} expired {s.expires.isoformat()} (DEP-4)", f"{s.name}@{s.version}"))
     for x in policy.exceptions:
@@ -1603,20 +1879,27 @@ def _today(arg: str | None) -> _dt.date:
 
 
 def _resolve_targets(policy: Policy, args) -> list[tuple[Root, Path]]:
+    """Which (root, checkout) pairs to analyse. An overlay root is always checked in the repository that carries its
+    deps/ directory, never from --src-root or a different --repo: a repository's own policy applies to that repository."""
     if getattr(args, "all", False):
         base = Path(os.path.expanduser(args.src_root))
-        out = []
-        for r in policy.roots.values():
-            out.append((r, base / r.repo))
-        return out
+        return [(r, r.overlay_repo if r.overlay_repo is not None else base / r.repo) for r in policy.roots.values()]
     if not args.repo:
         raise PolicyError("give --repo PATH (with --root ID) or --all")
     repo = Path(args.repo).resolve()
     if args.root:
         if args.root not in policy.roots:
             raise PolicyError(f"unknown root {args.root!r}; known: {sorted(policy.roots)}")
-        return [(policy.roots[args.root], repo)]
-    # Infer from the git remote, then from the directory name.
+        r = policy.roots[args.root]
+        if r.overlay_repo is not None and r.overlay_repo.resolve() != repo:
+            raise PolicyError(
+                f"root {r.id!r} comes from the overlay in {r.overlay_repo}; it cannot be checked against {repo}"
+            )
+        return [(r, repo)]
+    # Infer from the overlay that lives in this repository, then the git remote, then the directory name.
+    mine = [r for r in policy.roots.values() if r.overlay_repo is not None and r.overlay_repo.resolve() == repo]
+    if mine:
+        return [(r, repo) for r in mine]
     remote = ""
     try:
         remote = subprocess.run(
@@ -1625,10 +1908,10 @@ def _resolve_targets(policy: Policy, args) -> list[tuple[Root, Path]]:
     except OSError:
         pass
     for r in policy.roots.values():
-        if remote.rstrip("/").removesuffix(".git").endswith(r.repo):
+        if r.overlay_repo is None and remote.rstrip("/").removesuffix(".git").endswith(r.repo):
             return [(r, repo)]
     for r in policy.roots.values():
-        if repo.name == r.repo.rsplit("/", 1)[-1]:
+        if r.overlay_repo is None and repo.name == r.repo.rsplit("/", 1)[-1]:
             return [(r, repo)]
     raise PolicyError(f"cannot infer the root for {repo}; pass --root (known: {sorted(policy.roots)})")
 
@@ -1646,6 +1929,9 @@ def cmd_check(policy: Policy, args) -> int:
             f = Finding("repo-missing", root.id, f"{repo} does not exist")
             all_findings.append(f)
             report.append({"root": root.id, "repo": str(repo), "findings": [f.as_dict()]})
+            if not args.json:
+                print(f"== root {root.id} ({repo})")
+                print(f"   {'VIOLATION' if args.mode == 'strict' else 'advisory'} [{f.code}] {f.message}")
             continue
         res = analyse_root(policy, root, repo, today=today, vendor_dir=_vendor(args), scan_native_sources=args.scan_native_sources)
         all_findings.extend(res.findings)
@@ -1725,8 +2011,14 @@ def cmd_census(policy: Policy, args) -> int:
 
 
 def cmd_generate_deny(policy: Policy, args) -> int:
-    text = render_deny(policy)
     out = Path(args.output)
+    if policy.overlays and out.resolve() == DEFAULT_DENY_PATH.resolve():
+        # The committed deny/deny.toml is public: it is generated from the public registry alone, never with an overlay.
+        raise PolicyError(
+            "generate-deny with --overlay must write elsewhere (--output PATH): deny/deny.toml is public and would "
+            "otherwise carry a private repository's first-party names"
+        )
+    text = render_deny(policy)
     if args.check:
         current = out.read_text(encoding="utf-8") if out.is_file() else ""
         if current != text:
@@ -1790,38 +2082,37 @@ def _old_budgets(text: str, where: str) -> dict[str, dict]:
     return old
 
 
-def cmd_ratchet(policy: Policy, args) -> int:
-    """DEP-8: budgets only ratchet down against ``--base``. Fails closed on anything it cannot prove."""
-    budgets = (policy.policy_dir / "budgets.toml").resolve()
+def _ratchet_budgets(budgets_file: Path, artifacts: list[Artifact], base: str, label: str) -> int:
+    """Compare one budgets.toml against ``base`` in the git work tree that holds it. Returns the number of problems."""
+    budgets = budgets_file.resolve()
     proc = _git(budgets.parent, "rev-parse", "--show-toplevel")
     if proc.returncode != 0:
         raise PolicyError(f"{budgets} is not inside a git work tree; cannot ratchet (fail closed)")
     top = Path(proc.stdout.strip()).resolve()
     rel = budgets.relative_to(top).as_posix()
-    base = args.base or ""
     if not base.strip() or base.startswith("-"):
         raise PolicyError(f"--base {base!r} is not a git ref; cannot ratchet (fail closed)")
     proc = _git(top, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}")
     if proc.returncode != 0 or not proc.stdout.strip():
-        raise PolicyError(f"--base {base!r} does not resolve to a commit; cannot ratchet (fail closed)")
+        raise PolicyError(f"--base {base!r} does not resolve to a commit in {top}; cannot ratchet (fail closed)")
     sha = proc.stdout.strip()
     # Only a budgets.toml that is genuinely absent at a valid commit passes without a comparison.
     proc = _git(top, "ls-tree", "-z", "--name-only", sha, "--", rel)
     if proc.returncode != 0:
         raise PolicyError(f"git ls-tree {sha} -- {rel} failed: {proc.stderr.strip()}; cannot ratchet (fail closed)")
     if not proc.stdout.strip("\0"):
-        print(f"ratchet vs {base} ({sha[:12]}): {rel} does not exist there; nothing to ratchet against")
-        return EXIT_OK
+        print(f"ratchet{label} vs {base} ({sha[:12]}): {rel} does not exist there; nothing to ratchet against")
+        return 0
     proc = _git(top, "show", f"{sha}:{rel}")
     if proc.returncode != 0:
         raise PolicyError(f"git show {sha}:{rel} failed: {proc.stderr.strip()}; cannot ratchet (fail closed)")
     old = _old_budgets(proc.stdout, f"{rel}@{sha[:12]}")
 
     problems: list[str] = []
-    new_ids = {a.id for a in policy.artifacts}
+    new_ids = {a.id for a in artifacts}
     for oid in sorted(set(old) - new_ids):
         problems.append(f"{oid} was removed or renamed; an artifact id may never leave budgets.toml (DEP-8)")
-    for a in policy.artifacts:
+    for a in artifacts:
         o = old.get(a.id)
         if o is None:
             if not a.ruled_by:
@@ -1835,9 +2126,25 @@ def cmd_ratchet(policy: Policy, args) -> int:
             problems.append(
                 f"{a.id} now measures {a.root}/{a.package} instead of {o['root']}/{o['package']}; that is a rename (DEP-8)"
             )
-    for p in problems:
-        print(f"ratchet: {p}")
-    print(f"ratchet vs {base} ({sha[:12]}): {'FAIL' if problems else 'ok'}")
+    for prob in problems:
+        print(f"ratchet{label}: {prob}")
+    print(f"ratchet{label} vs {base} ({sha[:12]}): {'FAIL' if problems else 'ok'}")
+    return len(problems)
+
+
+def cmd_ratchet(policy: Policy, args) -> int:
+    """DEP-8: budgets only ratchet down against ``--base``. Fails closed on anything it cannot prove.
+
+    The public budgets.toml is compared in the public repository; each overlay's budgets.toml is compared in the private
+    repository that holds it (``--base`` is resolved there), so a private repo cannot raise its own ceiling either."""
+    base = args.base or ""
+    overlay_roots = {rid for ov in policy.overlays for rid in ov.roots}
+    problems = _ratchet_budgets(
+        policy.policy_dir / "budgets.toml", [a for a in policy.artifacts if a.root not in overlay_roots], base, ""
+    )
+    for ov in policy.overlays:
+        mine = [a for a in policy.artifacts if a.root in set(ov.roots)]
+        problems += _ratchet_budgets(ov.dir / "budgets.toml", mine, base, f" (overlay {ov.repo.name}/{OVERLAY_DIRNAME})")
     return EXIT_VIOLATIONS if problems else EXIT_OK
 
 
@@ -1845,6 +2152,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="deps_check.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--policy-dir", default=str(DEFAULT_POLICY_DIR), help="directory holding the policy TOML files")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    def overlay_arg(sp):
+        sp.add_argument(
+            "--overlay",
+            action="append",
+            default=[],
+            metavar="REPO/deps",
+            help="a private repository's own roots, budgets and optional skip.toml (<repo>/deps holding roots.toml and "
+            "budgets.toml); repeatable. It adds roots for that repository only and never edits the public registry",
+        )
 
     def repo_args(sp, allow_all=True):
         sp.add_argument("--repo", help="path to a checkout of a root repository")
@@ -1854,6 +2171,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--src-root", default="~/src/github.com", help="parent of <org>/<repo> checkouts for --all")
         sp.add_argument("--vendor-dir", help="resolve crates.io from this vendored mirror (cargo vendor layout)")
         sp.add_argument("--today", help="override today's date (YYYY-MM-DD) for expiry checks")
+        overlay_arg(sp)
 
     c = sub.add_parser("check", help="enforce the policy")
     repo_args(c)
@@ -1869,6 +2187,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("generate-deny", help="write deny/deny.toml")
     g.add_argument("--output", default=str(DEFAULT_DENY_PATH))
     g.add_argument("--check", action="store_true", help="fail if the file differs from what the policy generates")
+    overlay_arg(g)
 
     b = sub.add_parser("bom", help="CycloneDX 1.5 JSON BOM")
     repo_args(b, allow_all=False)
@@ -1881,13 +2200,14 @@ def build_parser() -> argparse.ArgumentParser:
         "or privileged went true -> false (an unresolvable ref fails closed)",
     )
     r.add_argument("--base", default="origin/main")
+    overlay_arg(r)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        policy = load_policy(Path(args.policy_dir))
+        policy = load_policy(Path(args.policy_dir), [Path(o) for o in (getattr(args, "overlay", None) or [])])
         return {
             "check": cmd_check,
             "census": cmd_census,

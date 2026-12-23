@@ -18,6 +18,7 @@ Admission review and the audit of the `benix` root and `venue-node` closures com
 | `policy/roots.toml` | Every root (workspace plus committed `Cargo.lock`), its counted targets, and its first-party (T0) path members |
 | `policy/budgets.toml` | Per-binary and per-role crate-count ceilings. Ratchet only, so a ceiling can only go down |
 | `policy/foundation.toml` | T1 Foundation list. Each entry is keyed by name, exact version and `Cargo.lock` checksum, with its scopes, whether it has a build script, and the features it may enable in privileged artifacts |
+| `<repo>/deps/` (in a private repository) | An overlay: that repository's own `roots.toml` and `budgets.toml`, and optionally a `skip.toml`, read with `--overlay <repo>/deps`. Nothing else may live there (see "Overlays") |
 | `policy/exceptions.toml` | T2 per-artifact exceptions and `[patch]` exceptions. Each needs a reason, who ruled it, and an expiry date |
 | `policy/native.toml` | T3 native-code detection rules, rulings (`allow`) and bans (`deny`) |
 | `policy/skip.toml` | Dated skip list for transitive semver duplicates, per shipping lock |
@@ -31,12 +32,12 @@ Admission review and the audit of the `benix` root and `venue-node` closures com
 |---|---|
 | DEP-1 default deny | Every third-party crate in every scope (runtime, build script, proc-macro, dev) must be in `foundation.toml` or `exceptions.toml`. A match needs **name, exact version and the `Cargo.lock` checksum** to agree. The `.crate` tarball in the offline cache, or the vendored `.cargo-checksum.json`, is also verified against that checksum. In a privileged artifact, the features a crate enables must be a subset of its `allowed_features`. A path crate must be on the root's `first_party` list **and** covered by CODEOWNERS (every file in the member, matched with GitHub semantics: `*` never crosses `/`, only `**` does, so `/crates/*` does not cover `crates/benix/src/lib.rs`); otherwise it counts as vendored third-party code. A symlinked `.cargo` directory, `Cargo.toml`, `Cargo.lock` or `.cargo/config(.toml)` anywhere in the repository is its own finding, since the scan never reads through a symlink |
 | DEP-2 tiers | T0 is first-party path members. T1 is the Foundation list. T2 is an exception, scoped to its listed artifacts and refused after it expires. T3 is native code, caught by any of: a `-sys`/`_sys` name, a `links` key, a non-optional build-dependency on `cc`, `cmake`, `bindgen`, `pkg-config`, `vcpkg`, `cxx-build` or `nasm-rs` (this rule catches `blake3`), or, with `--scan-native-sources`, shipped C, assembly or prebuilt objects. A T3 crate also needs a `native.toml` ruling, and anything in `[[deny]]` always fails |
-| DEP-4 versions | Semver-incompatible duplicates in one lock must be on the dated skip list. A direct dependency can never be skipped. Two versions in the same semver range (patch skew) always fail. Expired skip entries fail |
+| DEP-4 versions | Semver-incompatible duplicates in one lock must be on the dated skip list (the public `skip.toml`, or for a private repository's own roots the `skip.toml` of its overlay). A direct dependency can never be skipped. Two versions in the same semver range (patch skew) always fail. Expired skip entries fail |
 | DEP-5 sources | Only crates.io and path sources are allowed. Every `Cargo.lock` and `Cargo.toml` in the repository is scanned for `git` and for non-crates.io registries |
 | DEP-1/5 overrides | A `[patch]` or `[replace]` table in any `Cargo.toml` fails unless `exceptions.toml` has a matching unexpired `[[patch]]` entry. A `.cargo/config.toml` (or `.cargo/config`) anywhere in the repository fails if it has `[source]` (source replacement), `[registries]`, `[registry]`, `[patch]` or `paths` |
 | DEP-6 build-time code | Build-script and proc-macro crates must be listed in the `build` or `proc-macro` scope. A crate that has a build script needs `build_script = true` |
 | DEP-8 budgets | Each artifact is measured with `cargo tree -p <package> [--no-default-features] [-F ...] -e normal,build --locked --offline --target <t>` for every counted target, and the largest result must be at or under `ceiling`. `ceiling > baseline` is refused as a policy error. `ratchet --base <ref>` verifies the ref resolves to a commit (an unresolvable ref fails closed; only a `budgets.toml` absent at a valid commit passes) and refuses a raised ceiling, a removed or renamed artifact id, an artifact repointed at another root or package, a `privileged` flag dropped from true to false, and a new artifact id without a `ruled_by` ruling. `privileged`, `baseline` and `ceiling` are never type-coerced |
-| DEP-9 | A root whose `Cargo.lock` is missing, or whose graph does not resolve `--locked --offline`, fails closed |
+| DEP-9 | A root whose `Cargo.lock` is missing, or whose graph does not resolve `--locked --offline`, fails closed. Every root's `targets` must be plain target triples (two to four dash-separated words of `[a-z0-9_]` with a dot only inside a word, at most 64 characters, never a `.json` file; every entry of `rustc --print target-list` qualifies: they are handed to `cargo --target`, so nothing option-shaped is accepted) and must contain the four counted triples, so a narrowed or empty list cannot switch a budget off |
 
 Hermeticity: closures come from `cargo tree --locked --offline --no-dedupe` and never from `cargo metadata`. Cargo runs from an empty
 temporary directory, so the checked repository's own `.cargo/config.toml`, `rust-toolchain.toml` or build wrappers are never loaded.
@@ -52,6 +53,7 @@ python3 checker/deps_check.py generate-deny            # rewrite deny/deny.toml 
 python3 checker/deps_check.py generate-deny --check    # CI: fail on drift
 python3 checker/deps_check.py bom --repo ../benixos --root benixos --artifact venue-node -o venue-node.cdx.json
 python3 checker/deps_check.py ratchet --base origin/main
+python3 checker/deps_check.py check --repo ../private-kit --overlay ../private-kit/deps --mode strict   # a private repository
 python3 -m unittest discover -s checker -p 'test_*.py' -v
 ```
 
@@ -69,6 +71,69 @@ content, and a timestamp is added only when `SOURCE_DATE_EPOCH` is set.
 To use the generated `cargo-deny` configuration in a line repository, run
 `cargo deny --offline --locked --config <deps-policy>/deny/deny.toml check bans sources`.
 cargo-deny cannot express checksums, per-artifact exceptions, scopes or budgets, so those stay with the checker.
+
+## Overlays: private repositories carry their own roots
+
+This registry is public, so it names only public repositories. A private repository keeps its own roots and budgets in
+its own `deps/` directory (DEP-9) and the checker reads them with `--overlay <repo>/deps`. The Foundation list, native
+rulings, skip list and exceptions stay here, because they are facts about crates.io and not about a private repository.
+
+```text
+<repo>/deps/roots.toml     same schema as policy/roots.toml: [[root]] id, repo, manifest, lock, targets, first_party
+<repo>/deps/budgets.toml   same schema as policy/budgets.toml: [[artifact]] per binary or role, ratchet only
+<repo>/deps/skip.toml      optional, same schema as policy/skip.toml: dated skips of transitive duplicates under this overlay's roots
+```
+
+One overlay may own several roots of its one repository (a library workspace and an app-server workspace, each with its own
+`Cargo.lock`, for example). Name the other workspace's members in each root's `first_party` list, because the static scan covers
+the whole repository for every root.
+
+`--overlay` is accepted by `check`, `census`, `bom`, `ratchet` and `generate-deny`, and may be repeated. An overlay root
+is always analysed in the repository that holds its `deps/` directory (also with `--all`, where it is not looked up under
+`--src-root`). The checker refuses, and exits 2, when an overlay:
+
+- redefines or extends a public-registry root, repeats a root id, claims a repository that the public registry or another
+  overlay already owns (compared without case or a `.git` suffix; the slug must be a plain `owner/name`), or lists the same
+  workspace (repository and manifest path) under two root ids;
+- has no roots, or names `targets` that are not plain triples or leave out a counted triple;
+- attaches a budget to a public root or to a root that is not its own, or repeats an artifact id (ids are unique across
+  the registry and every overlay);
+- names a manifest, lock or first-party path that is absolute or contains `..` (an overlay can name only its own repository);
+- carries `foundation.toml`, `exceptions.toml` or `native.toml`, so a repository cannot allow a crate for itself;
+- carries a `skip.toml` entry for a public root or for a root that is not its own, without a reason or an expiry date, or
+  (as a finding, not an error) for a crate that does not occur under its root at two versions (`skip-unused`), that has expired
+  (`skip-expired`) or whose `expires` is more than 90 days after the check date, which is today in UTC (`skip-too-long`: an
+  overlay skip is the one relaxation a repository grants itself, so it is re-dated and re-reviewed every quarter). An overlay
+  skip clears only a transitive `duplicate-version` of its own root: a direct crate is never skippable (`duplicate-direct`),
+  and a skip never changes what the public registry allows;
+- is a symlink, is not a directory named `deps`, or is checked against a different repository.
+
+The public files are validated against the public roots alone and are never written. A skip or exception entry that names an
+overlay root is therefore a policy error: the public registry never has to name a private repository. `generate-deny` with an
+overlay refuses to write `deny/deny.toml` (use `--output`). The committed `deny/deny.toml` is generated from the public registry
+alone, so it does not allow an overlay root's first-party crate names and `cargo deny --config deny/deny.toml check bans` fails
+in a private repository on its own crate: a private repository generates its own file with
+`generate-deny --overlay <repo>/deps --output <path>`. CODEOWNERS must cover the overlay directory, as it must cover every
+first-party member, so a repository that anyone can edit cannot set its own policy. `ratchet --overlay` compares the overlay's
+`budgets.toml` against `--base` in the private repository that holds it, so a ceiling cannot be raised there either.
+
+Without `--root`, `check --repo <repo> --overlay <repo>/deps` analyses every root that overlay defines for that repository
+(`--root <id>` selects one). Malformed policy input (a `root` that is not an array of tables, a control character in a path, package or feature, a deeply
+nested file) is a policy error with exit 2, never a traceback. Residual risk: an overlay's `targets` (once validated),
+`manifest`, `lock`, `first_party` and the entries of an overlay `skip.toml` are still chosen by the repository that is checked;
+the controls are CODEOWNERS on `deps/` and review of changes there. `ratchet` compares budgets, not roots or skips.
+
+## Registry state, 2026-12-23
+
+The public line roots are measured on clean exports of `origin/main` (`storage-kit` `8b791e4`, `identity-kit` `b4ce827`, and the
+other four at their `measured_at` commits). `storage-kit` is **229** and `storage-kit-core` **74**; `identity-kit`'s
+default-feature artifact is **0** on all four targets (`default = []`), `identity-kit-authz` is 7 and `identity-kit-cap` 27. The
+client stack (`--no-default-features -F client`) is 116 crates and has no budget.
+
+The Foundation list does not carry a yanked version, or a version that an open RUSTSEC vulnerability or unsound advisory with a
+fix names: a repository that locks one is `unlisted` until it bumps to a listed version. Unmaintained notices have no fix, so
+those versions (`chrono`, `paste`, `pin-utils`) stay listed and need a security ruling. A scope is per crate version, so an entry
+lists every scope any root uses it in.
 
 ## Re-baseline update, 2026-12-18
 
