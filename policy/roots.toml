@@ -51,7 +51,7 @@ first_party = [
 [[root]]
 id = "identity-kit"
 repo = "slash-builder/identity-kit"
-measured_at = "ae29589"
+measured_at = "b4ce827"
 manifest = "Cargo.toml"
 lock = "Cargo.lock"
 targets = [
@@ -62,4 +62,100 @@ targets = [
 ]
 first_party = [
     { name = "slashbuilder-identity-kit", path = "." },
+]
+
+[[root]]
+id = "storage-kit"
+repo = "slash-builder/storage-kit"
+measured_at = "8b791e4"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "slashbuilder-storage-kit", path = "." },
+]
+
+[[root]]
+id = "message-kit"
+repo = "slash-builder/message-kit"
+measured_at = "669fc4b"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "slashbuilder-message-kit", path = "." },
+]
+
+[[root]]
+id = "fabric-kit"
+repo = "slash-builder/fabric-kit"
+measured_at = "7496ed0"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "slashbuilder-fabric-kit", path = "." },
+]
+
+[[root]]
+id = "errand-kit"
+repo = "slash-builder/errand-kit"
+measured_at = "5e7b756"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "slashbuilder-errand-kit", path = "." },
+]
+
+[[root]]
+id = "inference-kit"
+repo = "slash-builder/inference-kit"
+measured_at = "21213fa"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "slashbuilder-inference-kit", path = "." },
+]
+
+[[root]]
+id = "substrate-kit"
+repo = "slash-builder/substrate-kit"
+measured_at = "61d5271"
+manifest = "Cargo.toml"
+lock = "Cargo.lock"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+first_party = [
+    { name = "slashbuilder-substrate-kit", path = "." },
 ]

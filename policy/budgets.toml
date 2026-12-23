@@ -61,9 +61,9 @@ note = "benixos 3e81c1f; 50 on all four targets (ratcheted down from 107 after #
 id = "identity-kit"
 root = "identity-kit"
 package = "slashbuilder-identity-kit"
-baseline = 146
-ceiling = 146
-note = "identity-kit ae29589; default features (0.2 backwards-compat until 0.3.0); 146 x86_64 macOS, 145 x86_64 Linux and aarch64 macOS, 144 aarch64 Linux."
+baseline = 0
+ceiling = 0
+note = "identity-kit b4ce827 (0.3.0): default = [], so the default-feature closure is 0 on all four targets (146 at ae29589, when the client stack was on by default). The client stack (--no-default-features -F client) is 116 crates on all four targets and has no budget."
 
 [[artifact]]
 id = "identity-kit-authz"
@@ -74,7 +74,7 @@ features = ["authz"]
 baseline = 7
 ceiling = 7
 ruled_by = "DJ, 2026-12-18"
-note = "identity-kit ae29589 (post #28 additive feature split); 7 on all four targets."
+note = "identity-kit ae29589 (post #28 additive feature split); 7 on all four targets; unchanged at b4ce827 (0.3.0)."
 
 [[artifact]]
 id = "identity-kit-cap"
@@ -85,4 +85,88 @@ features = ["cap"]
 baseline = 27
 ceiling = 27
 ruled_by = "DJ, 2026-12-18"
-note = "identity-kit ae29589 (post #28 additive feature split); 27 on x86_64 Linux/macOS, 26 on aarch64."
+note = "identity-kit ae29589 (post #28 additive feature split); 27 on x86_64 Linux/macOS, 26 on aarch64; unchanged at b4ce827 (0.3.0)."
+
+[[artifact]]
+id = "storage-kit"
+root = "storage-kit"
+package = "slashbuilder-storage-kit"
+baseline = 229
+ceiling = 229
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "storage-kit 8b791e4 (baseline v0); 229 on x86_64 macOS; 228 on x86_64 Linux and aarch64 macOS; 227 on aarch64 Linux (default features (s3, http, ns))."
+
+[[artifact]]
+id = "storage-kit-core"
+root = "storage-kit"
+package = "slashbuilder-storage-kit"
+no_default_features = true
+baseline = 74
+ceiling = 74
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "storage-kit 8b791e4 (baseline v0); 74 on x86_64 Linux, x86_64 macOS; 73 on aarch64 Linux, aarch64 macOS (--no-default-features (no s3, http or ns); the figure the 12-15 plan used for the kernel)."
+
+[[artifact]]
+id = "message-kit"
+root = "message-kit"
+package = "slashbuilder-message-kit"
+baseline = 59
+ceiling = 59
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "message-kit 669fc4b (baseline v0); 59 on aarch64 Linux, x86_64 Linux; 57 on aarch64 macOS, x86_64 macOS (default features (runtime); includes the prost-build and protox build closure)."
+
+[[artifact]]
+id = "fabric-kit"
+root = "fabric-kit"
+package = "slashbuilder-fabric-kit"
+baseline = 148
+ceiling = 148
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "fabric-kit 7496ed0 (baseline v0); 148 on x86_64 Linux; 147 on aarch64 Linux; 146 on x86_64 macOS; 145 on aarch64 macOS (default features)."
+
+[[artifact]]
+id = "errand-kit"
+root = "errand-kit"
+package = "slashbuilder-errand-kit"
+baseline = 64
+ceiling = 64
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "errand-kit 5e7b756 (baseline v0); 64 on aarch64 Linux, aarch64 macOS; 63 on x86_64 Linux, x86_64 macOS (default features; both binaries (errand, benixos-agent) are one package)."
+
+[[artifact]]
+id = "inference-kit"
+root = "inference-kit"
+package = "slashbuilder-inference-kit"
+baseline = 44
+ceiling = 44
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "inference-kit 21213fa (baseline v0); 44 on x86_64 Linux, x86_64 macOS; 42 on aarch64 Linux, aarch64 macOS (default features (no backends))."
+
+[[artifact]]
+id = "inference-kit-providers"
+root = "inference-kit"
+package = "slashbuilder-inference-kit"
+features = ["provider-anthropic", "provider-openai-compat", "provider-gemini"]
+baseline = 118
+ceiling = 118
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "inference-kit 21213fa (baseline v0); 118 on x86_64 Linux, x86_64 macOS; 116 on aarch64 Linux, aarch64 macOS (the cloud provider adapters, as the CI PROVIDERS feature set)."
+
+[[artifact]]
+id = "inference-kit-candle"
+root = "inference-kit"
+package = "slashbuilder-inference-kit"
+features = ["candle"]
+baseline = 192
+ceiling = 192
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "inference-kit 21213fa (baseline v0); 192 on x86_64 macOS; 190 on aarch64 macOS; 186 on x86_64 Linux; 184 on aarch64 Linux (the Candle CPU backends (-F candle), as CI builds it; not cuda)."
+
+[[artifact]]
+id = "substrate-kit"
+root = "substrate-kit"
+package = "slashbuilder-substrate-kit"
+baseline = 148
+ceiling = 148
+ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
+note = "substrate-kit 61d5271 (baseline v0); 148 on aarch64 macOS, x86_64 macOS; 147 on aarch64 Linux, x86_64 Linux (default features)."
