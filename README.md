@@ -130,8 +130,11 @@ A gate that is never seen to fail proves nothing. Three things are proven here, 
   run stops at the first failure. A hang (a run cut off twice, the second time after four times as long) counts as a kill. Mutants run in
   parallel (`--jobs`), and `--shard K/N` runs every N-th mutant, so CI runs six shards side by side: about 6 to 12 minutes each on a
   hosted runner, plus a few minutes for the traced control run. The whole sweep in one process takes about an hour on a laptop.
-- **Deterministic.** The same checker and tests give the same report byte for byte. `--sample N --seed S` picks the same subset
-  every time (a quick local look; it is not the gate).
+- **Deterministic on a host.** The same checker and tests give the same report on the same host: it holds no paths, times or random
+  values, and `--sample N --seed S` picks the same subset every time (a quick local look; it is not the gate). It is not promised
+  to be identical on every host, because a mutant's verdict can depend on the file system: a mutant that only a temporary directory
+  behind a symlink (macOS `/var`) would kill must not be the only thing killing it. The cases that need a link therefore build their
+  own, and CI, on Linux, is the reference run.
 
 ```sh
 python3 checker/mutation_sweep.py                  # the full sweep; exit 0 only if every required rule is fully killed
@@ -168,12 +171,18 @@ scripts/tagging-host-check.sh --src-root ~/src/github.com  # ... and the strict 
 
 It refuses to start (exit 2) unless Python is 3.11 or newer and `cargo` and `git` exist, and unless the host holds nothing that could
 reach a registry with credentials: no `CARGO_REGISTRY_TOKEN` or `CARGO_REGISTRIES_<NAME>_TOKEN`, no credential-provider variable, no non-empty
-`credentials(.toml)` and no `token =` line in `config(.toml)` under `CARGO_HOME`. It also runs a probe: with an empty `CARGO_HOME`
+`credentials(.toml)` under `CARGO_HOME`, and no `token`, `credential-provider`, `credential-providers` or `global-credential-providers`
+key at any depth of `CARGO_HOME/config.toml` or `config` (the file is parsed, so `registry.token = ...`, `registries.x.token = ...`
+and `registry = { token = ... }` are all found; a file that cannot be parsed is refused). It also runs a probe: with an empty `CARGO_HOME`
 and a proxy that refuses every connection, `cargo` must fail to resolve a registry dependency with an offline error and without
 printing "Updating crates.io index". That shows `cargo`, started the way the steps start it, stays offline. Every step also passes
 `--offline`/`--locked` itself, and the script exports `CARGO_NET_OFFLINE=true`. What it does not look at: cargo configuration anywhere
-but `CARGO_HOME` (a project or parent-directory `.cargo/config.toml`, `--config` arguments), credential providers named in a config
-file, and the operating system's keychain. The tests for these refusals are in `checker/test_tagging_host_script.py`. It does not
+but `CARGO_HOME` (a project or parent-directory `.cargo/config.toml`, `--config` arguments), and the operating system's keychain.
+The tests for these refusals are in `checker/test_tagging_host_script.py`.
+
+Its last line says what exit status 0 means. With no `--steps` and no `--shard` it is `GATE PASSED, every step`. For any other run (an
+explicit `--steps` list, even one that names every step, or a `--shard`) it is `PARTIAL RUN, NOT THE GATE`, and the exit status is 0 all
+the same, because CI runs the steps in parts and needs it. The tagging host runs the script with neither option. It does not
 run `check-first-party --online`: that is the one command that needs the network, and the tagging host is offline. CI runs it, on a
 pull request that changes `policy/first_party.toml`. It runs
 every step even after a failure and exits non-zero if any failed. CI runs the same script: the `test` and `mutation-sweep` jobs

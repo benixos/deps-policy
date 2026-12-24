@@ -39,7 +39,8 @@ class SelfCheck(unittest.TestCase):
         proc = self.run_script("--steps", "self")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("cargo stayed offline in the probe", proc.stdout)
-        self.assertIn("tagging-host-check: all selected steps passed (self)", proc.stdout)
+        self.assertIn("tagging-host-check: PARTIAL RUN, NOT THE GATE: the selected steps passed (self)", proc.stdout)
+        self.assertNotIn("GATE PASSED", proc.stdout)
 
     def test_a_registry_token_in_the_environment_is_refused(self) -> None:
         for var in ("CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_MINE_TOKEN", "CARGO_REGISTRIES_MY_OTHER_1_TOKEN"):
@@ -56,24 +57,54 @@ class SelfCheck(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
                 self.assertIn(f"refusing: {var} is set", proc.stderr)
 
-    def test_a_credentials_file_or_a_token_in_cargos_config_is_refused(self) -> None:
+    def test_a_credentials_file_is_refused_and_an_empty_one_is_not(self) -> None:
         (self.home / "credentials.toml").write_text('[registry]\ntoken = "fake"\n')
         proc = self.run_script("--steps", "self")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("holds registry credentials", proc.stderr)
-        (self.home / "credentials.toml").unlink()
         (self.home / "credentials.toml").write_text("")  # an empty file holds nothing
         self.assertEqual(self.run_script("--steps", "self").returncode, 0)
-        for name in ("config.toml", "config"):
-            for text in ('[registry]\ntoken = "fake"\n', '[registries.mine]\n  token="fake"\n'):
+
+    def test_every_spelling_of_a_token_or_a_credential_provider_in_cargos_config_is_refused(self) -> None:
+        for text in (
+            '[registry]\ntoken = "x"\n',
+            '[registries.mine]\n  token="x"\n',
+            'registry.token = "x"\n',
+            'registries.nexus.token = "x"\n',
+            'registry = { token = "x" }\n',
+            '[registries.x]\nindex = "sparse+https://example.invalid/"\ncredential-provider = "cargo:token"\n',
+            'registries.x.credential-provider = ["cargo-credential-example"]\n',
+            '[registry]\nglobal-credential-providers = ["cargo:token"]\n',
+            '[registry]\ncredential-provider = "cargo:token"\n',
+            '[net]\nretry = 1\n[a.b.c]\nd = { e = { token = "deep" } }\n',
+            "this is [not toml\n",
+        ):
+            for name in ("config.toml", "config"):
                 with self.subTest((name, text)):
                     (self.home / name).write_text(text)
                     proc = self.run_script("--steps", "self")
                     self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-                    self.assertIn("sets a registry token", proc.stderr)
+                    self.assertIn(f"refusing: {self.home / name} sets or may set registry credentials", proc.stderr)
                     (self.home / name).unlink()
-        (self.home / "config.toml").write_text('[net]\nretry = 1\n[http]\n# token = "in a comment"\n')
+
+    def test_an_ordinary_cargo_config_is_not_refused(self) -> None:
+        (self.home / "config.toml").write_text(
+            '[net]\nretry = 1\n[http]\n# token = "in a comment"\n[build]\njobs = 2\n[registries.mine]\nindex = "sparse+https://example.invalid/"\n'
+            '[env]\nNOT_A_TOKEN = "token = x"\n'
+        )
         self.assertEqual(self.run_script("--steps", "self").returncode, 0)
+
+    def test_only_a_run_with_no_steps_and_no_shard_can_say_the_gate_passed(self) -> None:
+        for args in (("--steps", "self"), ("--steps", "self,deny"), ("--steps", "self", "--shard", "0/6")):
+            with self.subTest(args):
+                proc = self.run_script(*args)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("PARTIAL RUN, NOT THE GATE", proc.stdout)
+                self.assertNotIn("GATE PASSED", proc.stdout)
+        # With no --steps the summary names every step; reaching it needs the suite and the sweep, so it is read from the text.
+        text = SCRIPT.read_text()
+        self.assertIn("GATE PASSED, every step", text)
+        self.assertIn("partial=1", text)
 
     def test_bad_invocations_are_exit_2_before_anything_runs(self) -> None:
         for args, needle in (

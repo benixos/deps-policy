@@ -9,7 +9,8 @@
 #   scripts/tagging-host-check.sh --src-root ~/src/github.com   ... and step 6, the strict check of every registered root
 #
 # Steps, in this order:
-#   self    self-check: Python 3.11+, cargo present, no registry credentials, cargo proven offline
+#   self    self-check: Python 3.11+, cargo and git present, no registry token, credential file or credential provider, and a
+#           probe in which cargo stays offline
 #   suite   the gate-proof suite (every injected case must fail, the unmutated control must pass)
 #   sweep   the mutation sweep (delete or bend each rule of the checker; the suite must go red every time)
 #   audit   run only the mutants listed as equivalent, to find an entry that a test now kills (not in the default steps)
@@ -26,8 +27,10 @@
 #   --shard K/N      run only shard K of N of the sweep's mutants (CI runs the N shards side by side; the whole sweep is all N)
 #   -h, --help       this text
 #
-# Exit status: 0 only if every selected step passed. Every step runs even after a failure, so one run shows everything that
-# is wrong; the summary at the end names each failed step.
+# Exit status: 0 only if every selected step passed; 1 if one failed (every step runs even after a failure, so one run shows
+# everything that is wrong); 2 if the self-check refused or the arguments are wrong. The last line says what 0 means:
+# `GATE PASSED, every step` for a run with no --steps and no --shard, and `PARTIAL RUN, NOT THE GATE` for any other run (an
+# explicit --steps list, even one naming every step, or a --shard). The tagging host runs it with neither.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -38,8 +41,9 @@ base="${RATCHET_BASE:-origin/main}"
 steps=""
 jobs=""
 shard=""
+partial=""
 
-usage() { sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,36p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -56,7 +60,10 @@ done
 if [ -z "$steps" ]; then
   steps="self,suite,sweep,deny,ratchet"
   [ -z "$src_root" ] || steps="$steps,strict"
+else
+  partial=1  # an explicit list of steps is never the whole gate, even if it names every step
 fi
+[ -z "$shard" ] || partial=1
 for s in $(printf '%s' "$steps" | tr ',' ' '); do
   case "$s" in
     self|suite|sweep|audit|deny|ratchet|strict) ;;
@@ -106,9 +113,34 @@ self_check() {
       return 1
     fi
   done
+  # cargo's own configuration may hold a token or name a credential provider in any spelling (`registry.token`,
+  # `registries.<name>.token`, `registry = { token = ... }`, `credential-provider`, `global-credential-providers`), so the file is
+  # parsed and any such key at any depth refuses the host. A file that cannot be parsed is refused too.
+  config_scan='
+import sys, tomllib
+KEYS = {"token", "credential-provider", "credential-providers", "global-credential-providers"}
+def walk(o, path):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k in KEYS:
+                print(".".join(path + [k]))
+            walk(v, path + [k])
+    elif isinstance(o, list):
+        for i, v in enumerate(o):
+            walk(v, path + [str(i)])
+try:
+    with open(sys.argv[1], "rb") as fh:
+        doc = tomllib.load(fh)
+except Exception as exc:
+    print("unreadable: " + type(exc).__name__)
+    sys.exit(3)
+walk(doc, [])
+'
   for f in "$home/config.toml" "$home/config"; do
-    if [ -f "$f" ] && grep -Eq '^[[:space:]]*token[[:space:]]*=' "$f"; then
-      echo "refusing: $f sets a registry token; run on a host (or CARGO_HOME) without one" >&2
+    [ -f "$f" ] || continue
+    found=$(python3 -I -c "$config_scan" "$f" 2>&1) && rc=0 || rc=$?
+    if [ "$rc" -ne 0 ] || [ -n "$found" ]; then
+      echo "refusing: $f sets or may set registry credentials ($(printf '%s' "$found" | tr '\n' ' ')); run on a host (or CARGO_HOME) without them" >&2
       return 1
     fi
   done
@@ -187,4 +219,10 @@ if [ -n "$failed" ]; then
   printf 'tagging-host-check: FAILED:%s\n' "$failed" >&2
   exit 1
 fi
-printf 'tagging-host-check: all selected steps passed (%s)\n' "$steps"
+if [ -n "$partial" ]; then
+  # Exit status 0 means the selected steps passed; this line is what says they are not the gate. CI runs the steps in parts,
+  # and the tagging host runs the script with no --steps and no --shard.
+  printf 'tagging-host-check: PARTIAL RUN, NOT THE GATE: the selected steps passed (%s%s)\n' "$steps" "${shard:+; shard $shard}"
+  exit 0
+fi
+printf 'tagging-host-check: GATE PASSED, every step: %s\n' "$steps"
