@@ -635,14 +635,20 @@ class Sweep:
             cache.write_text(json.dumps({"key": self.source_key(), "secs": self.secs, "lines": {t: sorted(v) for t, v in self.lines.items()}}))
 
     # -- selecting tests for a mutant
-    def tests_for(self, idx: _Index, m: Mutant) -> list[str]:
+    def traced_tests(self, idx: _Index, m: Mutant) -> list[str]:
+        """The tests that, in the traced control run, executed the changed line (or, for a module-level change, a line that
+        reads the name it changes). Nothing else counts: no hint, no fallback to the whole suite. This is what decides whether
+        a line is reached at all."""
         lines = set(range(m.start, m.end + 1))
         if m.module_level:
-            uses = idx.use_lines(m.names) if m.names else set()
-            lines = uses  # a module-level change takes effect where the name is used, not where it is defined
-        hit = [t for t in self.tests if self.lines.get(t, set()) & lines]
+            lines = idx.use_lines(m.names) if m.names else set()  # it takes effect where the name is used, not defined
+        return [t for t in self.tests if self.lines.get(t, set()) & lines]
+
+    def tests_for(self, idx: _Index, m: Mutant) -> list[str]:
+        """What to run against a mutant: the traced tests, fastest first, after any hinted ones."""
+        hit = self.traced_tests(idx, m)
         if m.module_level and not hit:
-            hit = list(self.tests)
+            hit = list(self.tests)  # a heuristic by use: when it finds nothing, give the whole suite the chance
         hinted = [t for t in self.tests if any(h in t for h in m.hints)]
         order = {t: i for i, t in enumerate(hinted)}
         rest = sorted((t for t in hit if t not in order), key=lambda t: (self.secs.get(t, 0.0), t))
@@ -841,7 +847,7 @@ def main(argv: list[str] | None = None) -> int:
             sw.trace(sw.list_tests(), cache)
             # An allow-listed mutant is not run by default, so check without running it that some test reaches its line: a
             # line no test executes is untested, not equivalent, and listing it would hide that.
-            unreached = sorted(m.id for m in chosen if m.id in equiv and not sw.tests_for(idx, m))
+            unreached = sorted(m.id for m in chosen if m.id in equiv and not sw.traced_tests(idx, m))
             if unreached:
                 raise HarnessError(
                     f"{EQUIV_FILE} lists {unreached}, but no test executes the changed line(s): that is a missing test, not an "

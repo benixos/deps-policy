@@ -219,6 +219,45 @@ class SweepBehaviour(unittest.TestCase):
             self.assertIn("no test executes the changed line", proc.stderr)
             self.assertIn("R-REQ/clamp", proc.stderr)
 
+    def listed(self, mutant_toml: str, mid: str, checker_extra: str = "") -> subprocess.CompletedProcess:
+        if checker_extra:
+            self.toy.write("checker/deps_check.py", TOY_CHECKER + checker_extra)
+        self.toy.write("checker/mutants.toml", TOY_MUTANTS + mutant_toml)
+        _, _, mutants, _ = ms.collect(self.toy.root)
+        fp = next(m for m in mutants if m.id == mid).fingerprint
+        self.toy.write(
+            "checker/equivalent_mutants.toml",
+            f'schema = 1\n[[equivalent]]\nid = "{mid}"\nfingerprint = "{fp}"\n'
+            'reason = "listed as equivalent, but nothing in the tests ever reaches it, so it is untested"\n',
+        )
+        return self.toy.sweep()
+
+    def test_a_test_hint_does_not_make_a_dead_line_reached(self) -> None:
+        # `tests = [...]` only orders the tests to try first: the line is still one that no test executes.
+        proc = self.listed(
+            '\n[[mutant]]\nid = "R-REQ/clamp"\nrule = "R-REQ"\ntests = ["test_control"]\nold = "min(value, 100)"\nnew = "max(value, 100)"\n',
+            "R-REQ/clamp",
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("no test executes the changed line", proc.stderr)
+
+    def test_a_module_level_constant_nothing_reads_is_unreached_not_a_whole_suite_fallback(self) -> None:
+        proc = self.listed(
+            '\n[[mutant]]\nid = "R-REQ/unused"\nrule = "R-REQ"\nold = "UNUSED = 5"\nnew = "UNUSED = 6"\n',
+            "R-REQ/unused",
+            checker_extra="\n\nUNUSED = 5\n",
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("no test executes the changed line", proc.stderr)
+        # A constant that is read by code a test runs is reached.
+        (self.toy.root / "checker" / "equivalent_mutants.toml").unlink()
+        self.toy.write("checker/deps_check.py", TOY_CHECKER + "\n\nLIMIT = 10\n\n\ndef over(v):\n    return v > LIMIT\n")
+        self.toy.write("checker/test_gate_proof.py", TOY_TESTS + "\n    def test_over(self):\n        self.assertTrue(d.over(11))\n")
+        proc = self.listed(
+            '\n[[mutant]]\nid = "R-REQ/limit"\nrule = "R-REQ"\nold = "LIMIT = 10"\nnew = "LIMIT = 11"\n', "R-REQ/limit"
+        )
+        self.assertNotEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+
     def test_an_allow_listed_mutant_that_dies_is_reported_and_fails(self) -> None:
         _, _, mutants, _ = ms.collect(self.toy.root)
         fp = next(m for m in mutants if m.id == "R-REQ/limit-moved").fingerprint
