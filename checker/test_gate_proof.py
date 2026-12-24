@@ -2572,5 +2572,49 @@ class FirstPartyOnline(unittest.TestCase):
         self.assertEqual(api.requests[0][0], "/crates/a%2F..%2Fb/owner_team")
 
 
+class FirstPartyCommitted(unittest.TestCase):
+    """The committed list: a reviewed, explicit set of names and nothing derived."""
+
+    EXPECTED = {
+        "slashbuilder-apps-catalog", "slashbuilder-appserver-proto", "slashbuilder-errand-kit", "slashbuilder-identity-kit",
+        "slashbuilder-message-kit", "slashbuilder-presenter-cbor", "slashbuilder-presenter-consent",
+        "slashbuilder-presenter-core", "slashbuilder-presenter-lan", "slashbuilder-presenter-names",
+        "slashbuilder-presenter-spec", "slashbuilder-presenter-trust", "slashbuilder-service-kit", "slashbuilder-spec-kit",
+        "slashbuilder-storage-kit", "slashbuilder-substrate-kit",
+    }
+
+    def test_the_committed_list_is_exactly_the_reviewed_names(self) -> None:
+        policy = deps_check.load_policy(REPO_ROOT / "policy")
+        self.assertEqual(set(policy.first_party_crates), self.EXPECTED)
+        self.assertTrue(all(c.owner_team == "github:slash-builder:crates" for c in policy.first_party_crates.values()))
+        self.assertEqual(deps_check.FIRST_PARTY_OWNER_TEAM, "github:slash-builder:crates")
+        self.assertTrue(all(not any(ch in n for ch in "*?[]") for n in policy.first_party_crates))
+
+    def test_the_committed_list_names_public_repositories_or_says_private(self) -> None:
+        public = {
+            "slash-builder/errand-kit", "slash-builder/identity-kit", "slash-builder/message-kit", "slash-builder/service-kit",
+            "slash-builder/spec-kit", "slash-builder/storage-kit", "slash-builder/substrate-kit",
+        }
+        policy = deps_check.load_policy(REPO_ROOT / "policy")
+        self.assertEqual({c.repo for c in policy.first_party_crates.values()}, public | {"private"})
+
+    def test_the_look_alikes_of_the_committed_list_are_not_on_it(self) -> None:
+        policy = deps_check.load_policy(REPO_ROOT / "policy")
+        for name in ("slashbuilder-evil", "slashbuilder-presenter", "slashbuilder-presenter-core-x", "slashbuilder_presenter_core",
+                     "slashbuilder-", "slashbuilder", "Slashbuilder-presenter-core", "slashbuilder-storage-kit-sys"):
+            self.assertFalse(
+                deps_check.published_first_party(
+                    policy, name, None, [deps_check.LockPkg(name, "1.0.0", "sparse+https://index.crates.io/", "c" * 64)]
+                ),
+                name,
+            )
+        self.assertTrue(
+            deps_check.published_first_party(
+                policy, "slashbuilder-presenter-core", None,
+                [deps_check.LockPkg("slashbuilder-presenter-core", "0.1.0", "sparse+https://index.crates.io/", "c" * 64)],
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
