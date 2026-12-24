@@ -654,14 +654,20 @@ class Sweep:
 
         A run that takes far longer than the same tests took on the unmutated checker is a hang (a pattern that now
         backtracks forever, a loop that no longer ends): it is cut off and counts as a kill, as a hang would fail CI."""
-        limit = min(self.timeout, 30 + 5 * sum(max(self.secs.get(t, 1.0), 0.5) for t in ids))
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-B", "-m", "unittest", "-f", *ids],
-                cwd=tree / "checker", env=_env(), capture_output=True, text=True, timeout=limit,
-            )
-        except subprocess.TimeoutExpired:
-            return True, f"hang: cut off after {limit:.0f}s (a hang is a kill)"
+        base = 30 + 5 * sum(max(self.secs.get(t, 1.0), 0.5) for t in ids)
+        proc = None
+        # A run that exceeds its limit is tried once more with four times the limit before it is called a hang, so a busy
+        # machine does not turn a slow pass into a kill: the same inputs must give the same verdict on any machine.
+        for attempt, limit in enumerate((min(self.timeout, base), min(self.timeout * 4, base * 4))):
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-m", "unittest", "-f", *ids],
+                    cwd=tree / "checker", env=_env(), capture_output=True, text=True, timeout=limit,
+                )
+                break
+            except subprocess.TimeoutExpired:
+                if attempt:
+                    return True, f"hang: cut off twice, after {limit:.0f}s (a hang is a kill)"
         if proc.returncode == 0:
             return False, ""
         m = re.search(r"^(?:FAIL|ERROR): (\S+) \(([^)]+)\)", proc.stderr, re.M)
@@ -779,7 +785,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rule", action="append", default=[], metavar="ID", help="only this rule's mutants (repeatable), e.g. --rule DEP-4")
     ap.add_argument("--mutant", action="append", default=[], metavar="ID", help="only this mutant (repeatable): to re-run a survivor after adding a test")
     ap.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8), help="parallel workers (default: min(cpus, 8))")
-    ap.add_argument("--timeout", type=int, default=240, help="upper bound in seconds for one mutant's tests (the real limit is 30s plus 5x their time on the unmutated checker)")
+    ap.add_argument("--timeout", type=int, default=1800, help="upper bound in seconds for one mutant's tests (the real limit is 30s plus 5x their time on the unmutated checker)")
     ap.add_argument("--shard", metavar="K/N", help="only shard K of N (K from 0): every N-th mutant in id order, so N runs together cover them all (CI runs the shards side by side)")
     ap.add_argument("--sample", type=int, metavar="N", help="run only N mutants, chosen with --seed (a quick local look, not the gate)")
     ap.add_argument("--seed", type=int, default=0, help="seed for --sample (default 0); the same seed picks the same mutants")

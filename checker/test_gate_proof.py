@@ -5137,7 +5137,8 @@ class PolicyFiles(unittest.TestCase):
                 self.refused("first_party.toml", fp("a", repo=repo), "plain <owner>/<name> slug")
         self.refused("first_party.toml", fp("a").replace(TEAM, "github:slash-builder:crate"), "owner_team must be")
         self.refused("first_party.toml", fp("a").replace(TEAM, TEAM + "x"), "owner_team must be")
-        self.refused("first_party.toml", fp("a") + "x = 1\n", "unknown key")
+        self.refused("first_party.toml", fp("a") + "x = 1\n", "unknown key")  # inside the last entry
+        self.refused("first_party.toml", fp("a").replace("schema = 1\n", "schema = 1\nx = 1\n", 1), "unknown key")  # top level
         self.refused("first_party.toml", fp("a").replace('repo = "private"\n', 'repo = "private"\nx = 1\n'), "unknown key")
 
 
