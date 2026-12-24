@@ -117,6 +117,11 @@ separate scheduled workflow, so an owner added on crates.io is noticed within a 
 team as an owner on crates.io, then add its entry here. The list is a reviewed change, and a crate that is missing the team
 cannot be added. A new owner that is legitimate is a reviewed change to the allowlist.
 
+The weekly workflow has no alert of its own: a failed run only appears in the Actions tab and emails whoever last edited the
+schedule line, and GitHub switches scheduled workflows off on a public repository after 60 days without repository activity. So
+look at the last scheduled run when you review this registry, and re-enable it if it was switched off. (The workflow keeps a
+read-only token on purpose, so it does not open an issue on failure.)
+
 Not covered: the contents of a release, and an owner added and removed between two runs.
 A first-party crate with a build script or a proc macro is not held to the `build` or `proc-macro` scope rules, as a path
 member is not.

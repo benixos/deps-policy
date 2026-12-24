@@ -2662,6 +2662,20 @@ class FirstPartyOnline(unittest.TestCase):
         self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
         self.assertEqual(calls["n"], 2)
 
+    def test_on_08a_a_lone_500_is_retried_too(self) -> None:
+        for which, path, key, good in (
+            ("owner_team", "crate-b/owner_team", "teams", _team()),
+            ("owner_user", "crate-b/owner_user", "users", _user()),
+        ):
+            with self.subTest(which=which):
+                broken = [(500, {key: [good]}, {}), (200, {key: [good]}, {})]
+                answers, users = self.owned(*self.NAMES), {}
+                (answers if which == "owner_team" else users)["crate-b"] = broken
+                with _OwnerApi(answers, users=users) as api:
+                    proc = self.online(api, "--retries", "1")
+                self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+                self.assertEqual(sum(1 for r in api.requests if r[0] == f"/crates/{path}"), 2)
+
     def test_on_08b_a_429_is_retried_and_without_a_retry_it_fails(self) -> None:
         for which, path, key, good in (
             ("owner_team", "crate-b/owner_team", "teams", _team()),
@@ -2749,6 +2763,11 @@ class FirstPartyOnline(unittest.TestCase):
             "only another user": [_user("intruder")],
             "the allowed user twice and another": [_user(), _user(), _user("intruder")],
             "the allowed user in another case": [_user(USER.upper())],
+            "the allowed user as a prefix of a longer login": [_user(USER + "2")],
+            "the allowed user as a prefix of a bot login": [_user(USER + "-bot")],
+            "the allowed user as a suffix of a longer login": [_user("x" + USER)],
+            "the allowed user with a trailing space": [_user(USER + " ")],
+            "the allowed user with a leading space": [_user(" " + USER)],
             "a user with no login": [{"kind": "user"}],
             "a user with a login that is not a string": [{"kind": "user", "login": 5}],
         }
