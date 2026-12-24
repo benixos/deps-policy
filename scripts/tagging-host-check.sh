@@ -1,0 +1,174 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+#
+# The one command that proves the dependency gate before a tag is cut. The tagging host and CI both run exactly this, so
+# they cannot drift apart. It is hermetic and offline: no step uses the network, and the script refuses to start if cargo
+# could.
+#
+#   scripts/tagging-host-check.sh                       steps 1 to 5 (the gate itself)
+#   scripts/tagging-host-check.sh --src-root ~/src/github.com   ... and step 6, the strict check of every registered root
+#
+# Steps, in this order:
+#   self    self-check: Python 3.11+, cargo present, no registry credentials, cargo proven offline
+#   suite   the gate-proof suite (every injected case must fail, the unmutated control must pass)
+#   sweep   the mutation sweep (delete or bend each rule of the checker; the suite must go red every time)
+#   deny    deny/deny.toml has not drifted from policy/
+#   ratchet budgets only go down against --base (default origin/main)
+#   strict  `check --all --mode strict --scan-native-sources` on the checkouts under --src-root (only with --src-root)
+#
+# Options:
+#   --src-root DIR   enable the strict step on the checkouts under DIR (as <DIR>/<owner>/<repo>)
+#   --base REF       the git ref `ratchet` compares against (default: $RATCHET_BASE, else origin/main)
+#   --steps LIST     comma-separated subset of the steps above, in any order (default: self,suite,sweep,deny,ratchet and, with
+#                    --src-root, strict). `self` always runs. Used to split the same command across CI jobs.
+#   --jobs N         parallel workers for the sweep (default: its own default)
+#   --shard K/N      run only shard K of N of the sweep's mutants (CI runs the N shards side by side; the whole sweep is all N)
+#   -h, --help       this text
+#
+# Exit status: 0 only if every selected step passed. Every step runs even after a failure, so one run shows everything that
+# is wrong; the summary at the end names each failed step.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/.." && pwd)
+
+src_root=""
+base="${RATCHET_BASE:-origin/main}"
+steps=""
+jobs=""
+shard=""
+
+usage() { sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --src-root) [ $# -ge 2 ] || { echo "error: --src-root needs a directory" >&2; exit 2; }; src_root=$2; shift 2 ;;
+    --base)     [ $# -ge 2 ] || { echo "error: --base needs a ref" >&2; exit 2; }; base=$2; shift 2 ;;
+    --steps)    [ $# -ge 2 ] || { echo "error: --steps needs a list" >&2; exit 2; }; steps=$2; shift 2 ;;
+    --shard)    [ $# -ge 2 ] || { echo "error: --shard needs K/N" >&2; exit 2; }; shard=$2; shift 2 ;;
+    --jobs)     [ $# -ge 2 ] || { echo "error: --jobs needs a number" >&2; exit 2; }; jobs=$2; shift 2 ;;
+    -h|--help)  usage; exit 0 ;;
+    *) echo "error: unknown argument: $1 (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+if [ -z "$steps" ]; then
+  steps="self,suite,sweep,deny,ratchet"
+  [ -z "$src_root" ] || steps="$steps,strict"
+fi
+for s in $(printf '%s' "$steps" | tr ',' ' '); do
+  case "$s" in
+    self|suite|sweep|deny|ratchet|strict) ;;
+    *) echo "error: unknown step '$s' (self, suite, sweep, deny, ratchet, strict)" >&2; exit 2 ;;
+  esac
+done
+want() { case ",$steps," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+if want strict && [ -z "$src_root" ]; then
+  echo "error: the strict step needs --src-root DIR" >&2
+  exit 2
+fi
+
+# Hermetic, offline, and nothing written next to the sources.
+export PYTHONDONTWRITEBYTECODE=1
+export CARGO_NET_OFFLINE=true
+export CARGO_TERM_COLOR=never
+unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER || true
+
+failed=""
+say() { printf '\n== %s\n' "$1"; }
+fail() { failed="$failed $1"; printf 'FAILED: %s\n' "$1" >&2; }
+
+# ---- self: refuse to run on a host where this would not be hermetic -------------------------------------------------------
+self_check() {
+  say "self-check"
+  command -v python3 >/dev/null 2>&1 || { echo "refusing: python3 is not on PATH" >&2; return 1; }
+  python3 --version
+  python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' ||
+    { echo "refusing: Python 3.11 or newer is required (tomllib)" >&2; return 1; }
+  command -v cargo >/dev/null 2>&1 || { echo "refusing: cargo is not on PATH (the suite and the checker need cargo tree)" >&2; return 1; }
+  cargo --version
+  command -v git >/dev/null 2>&1 || { echo "refusing: git is not on PATH" >&2; return 1; }
+
+  # A registry token on the host means a cargo command could reach out and publish or fetch with credentials.
+  for v in $(env | sed -n 's/^\(CARGO_REGISTRY_TOKEN\|CARGO_REGISTRIES_[A-Za-z0-9_]*_TOKEN\)=.*/\1/p'); do
+    echo "refusing: $v is set; the tagging host must hold no registry credentials" >&2
+    return 1
+  done
+  home=${CARGO_HOME:-${HOME:-/nonexistent}/.cargo}
+  for f in "$home/credentials.toml" "$home/credentials"; do
+    if [ -s "$f" ]; then
+      echo "refusing: $f holds registry credentials; run on a host (or CARGO_HOME) without them" >&2
+      return 1
+    fi
+  done
+  if [ "$(printf '%s' "${CARGO_NET_OFFLINE}")" != "true" ]; then
+    echo "refusing: CARGO_NET_OFFLINE is not true" >&2
+    return 1
+  fi
+
+  # Prove it rather than assume it: with an empty CARGO_HOME and a proxy that would refuse every connection, resolving a
+  # crates.io dependency must fail as an OFFLINE resolution failure. Cargo printing "Updating crates.io index" would mean it
+  # tried the network.
+  probe=$(mktemp -d "${TMPDIR:-/tmp}/deps-policy-probe.XXXXXX")
+  mkdir -p "$probe/src" "$probe/cargo-home"
+  printf '[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nnonexistent-offline-probe-crate = "1"\n' >"$probe/Cargo.toml"
+  : >"$probe/src/lib.rs"
+  out=$(CARGO_HOME="$probe/cargo-home" CARGO_HTTP_PROXY=http://127.0.0.1:9 CARGO_HTTP_TIMEOUT=3 CARGO_NET_RETRY=0 \
+        cargo generate-lockfile --manifest-path "$probe/Cargo.toml" 2>&1) && rc=0 || rc=$?
+  rm -rf "$probe"
+  if [ "$rc" -eq 0 ] || printf '%s' "$out" | grep -qi 'Updating crates.io index\|Downloading' ||
+     ! printf '%s' "$out" | grep -qi 'offline'; then
+    echo "refusing: cargo did not behave as offline (CARGO_NET_OFFLINE=true). Its answer was:" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "cargo is offline (CARGO_NET_OFFLINE=true, no credentials, probe resolved nothing over the network)"
+}
+
+if ! self_check; then
+  echo "tagging-host-check: refusing to run" >&2
+  exit 2
+fi
+
+cd "$root"
+
+# ---- suite --------------------------------------------------------------------------------------------------------------
+if want suite; then
+  say "gate-proof suite"
+  python3 -m unittest discover -s checker -p 'test_*.py' -v || fail suite
+fi
+
+# ---- sweep --------------------------------------------------------------------------------------------------------------
+if want sweep; then
+  say "mutation sweep (every rule of the checker is deleted or bent; the suite must go red each time)"
+  # Only the options that were given are passed on. POSIX sh has no arrays, so the positional parameters carry them.
+  set --
+  [ -z "$jobs" ] || set -- "$@" --jobs "$jobs"
+  [ -z "$shard" ] || set -- "$@" --shard "$shard"
+  python3 checker/mutation_sweep.py "$@" || fail sweep
+fi
+
+# ---- deny drift ---------------------------------------------------------------------------------------------------------
+if want deny; then
+  say "deny/deny.toml matches policy/"
+  python3 checker/deps_check.py generate-deny --check || fail deny
+fi
+
+# ---- ratchet ------------------------------------------------------------------------------------------------------------
+if want ratchet; then
+  say "budgets only ratchet down (against $base)"
+  python3 checker/deps_check.py ratchet --base "$base" || fail ratchet
+fi
+
+# ---- strict -------------------------------------------------------------------------------------------------------------
+if want strict; then
+  say "strict check of every registered root under $src_root"
+  python3 checker/deps_check.py check --all --src-root "$src_root" --mode strict --scan-native-sources || fail strict
+fi
+
+say "summary"
+if [ -n "$failed" ]; then
+  printf 'tagging-host-check: FAILED:%s\n' "$failed" >&2
+  exit 1
+fi
+printf 'tagging-host-check: all selected steps passed (%s)\n' "$steps"
