@@ -71,6 +71,9 @@ VENDORED = {
     ("cc", "1.0.0"): {},
     ("zlibish-sys", "1.0.0"): {"links": "z", "build_rs": True, "build_deps": {"cc": "1"}},
     ("blake3", "1.0.0"): {"build_rs": True, "build_deps": {"cc": "1"}},
+    # A native crate (a build script on cc, as blake3's) with two versions, for the version-pin tests; no other test depends on it.
+    ("hashy", "1.0.0"): {"build_rs": True, "build_deps": {"cc": "1"}},
+    ("hashy", "1.0.1"): {"build_rs": True, "build_deps": {"cc": "1"}},
     ("sighook", "0.3.18"): {
         "build_rs": True,
         "extra_toml": '[features]\ndefault = ["channel"]\nchannel = []\nextended-siginfo-raw = ["dep:cc"]\n[build-dependencies]\ncc = { version = "1.0.0", optional = true }\n',
@@ -525,6 +528,30 @@ class GateProof(unittest.TestCase):
         self.fx.write_policy()
         self.fx.lock()
         self.assertFailsClosed("native-unruled", "blake3@1.0.0")
+
+    def test_09d_a_native_allow_covers_the_pinned_version_and_no_other(self) -> None:
+        # The ruling for a native crate is by exact version: a version bump, and a ruling written for another version, fail closed.
+        for ver in ("1.0.0", "1.0.1"):
+            self.fx.foundation.append(entry("hashy", ver, ["runtime"], build_script=True, features=[]))
+        self.fx.native_allow = ['[[allow]]\nname = "hashy"\nversions = ["1.0.0"]\nreason = "fixture ruling"']
+        self.fx.budget = 5
+        self.add_dep("hashy", '"=1.0.0"')
+        self.fx.write_policy()
+        self.fx.lock()
+        rc, findings, out = self.fx.check("strict")  # control: the pinned version is allowed
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        # The crate moves to the next version (it is on the Foundation list): the same ruling does not cover it.
+        self.add_dep("hashy", '"=1.0.1"')
+        self.fx.lock()
+        self.assertFailsClosed("native-unruled", "hashy@1.0.1")
+        # A ruling written for some other version covers neither.
+        self.fx.native_allow = ['[[allow]]\nname = "hashy"\nversions = ["0.9.0"]\nreason = "fixture ruling"']
+        self.fx.write_policy()
+        self.assertFailsClosed("native-unruled", "hashy@1.0.1")
+        self.add_dep("hashy", '"=1.0.0"')
+        self.fx.lock()
+        self.assertFailsClosed("native-unruled", "hashy@1.0.0")
 
     def test_09c_native_allow_forbid_build_dep_and_feature_catch_non_privileged(self) -> None:
         # Even on a non-privileged artifact (where foundation.toml allowed_features is not checked),
@@ -3084,6 +3111,39 @@ class CommittedZstdSysRuling(unittest.TestCase):
         x = self.entries[0]
         self.assertIn(f'{{ crate = "zstd-sys@{x.version}", reason = "T2 exception, expires {x.expires.isoformat()}" }}', deny)
         self.assertNotIn('{ crate = "zstd-sys", reason', deny)
+
+
+class CommittedNativeRulings(unittest.TestCase):
+    """The native rulings of 2026-12-24 (DJ: allow `blake3` and `crc-fast`, version-pinned) and the rule that none is open-ended."""
+
+    RULED = "DJ, 2026-12-24: allow, version-pinned: "
+    PINNED = {"blake3": "1.8.7", "crc-fast": "1.9.0"}
+
+    def setUp(self) -> None:
+        self.policy = deps_check.load_policy(REPO_ROOT / "policy")
+
+    def test_nr_01_each_is_allowed_at_exactly_one_version_with_a_reason(self) -> None:
+        for name, version in self.PINNED.items():
+            rules = [r for r in self.policy.native_allow if r.name == name]
+            self.assertEqual(len(rules), 1, name)
+            self.assertEqual(rules[0].versions, [version], name)
+            self.assertTrue(rules[0].reason.startswith(self.RULED), name)
+            self.assertGreater(len(rules[0].reason), len(self.RULED) + 120, name)  # it says what the crate is for and why it is native
+            self.assertFalse([r for r in self.policy.native_deny if r.name == name], name)
+            self.assertIn((name, version), self.policy.foundation, f"{name} {version} is on the Foundation list")
+
+    def test_nr_02_the_reasons_say_what_each_crate_is_for(self) -> None:
+        by = {r.name: r.reason for r in self.policy.native_allow}
+        self.assertIn("studio hash", by["blake3"])
+        self.assertIn("cc", by["blake3"])
+        self.assertIn("aws-smithy-checksums", by["crc-fast"])
+        self.assertIn("build = false", by["crc-fast"])
+
+    def test_nr_03_no_committed_native_allow_is_unpinned_or_a_pattern(self) -> None:
+        for r in self.policy.native_allow:
+            self.assertTrue(r.versions, f"{r.name} is allowed at any version")
+            self.assertFalse(any(c in r.name for c in "*?["), f"{r.name} is a pattern")
+            self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+(\+[0-9A-Za-z.\-]+)?", v) for v in r.versions), r.name)
 
 
 if __name__ == "__main__":

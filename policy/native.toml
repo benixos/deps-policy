@@ -44,6 +44,16 @@ versions = ["2.2.0+zstd.1.6.0"]
 reason = "DJ (delegated), 2026-12-21: dated T2 exception for zstd-sys: Zstd packfiles are the format. Vendored C zstd (cc, pkg-config), reached through the zstd crate. Ruled for storage-kit's engine feature only: a root may carry it only through a dated entry in exceptions.toml, which names the root and the artifacts; every other root and artifact still fails. (0.2 row 28 had it denied: drop zstd-sys from Hearth.)"
 
 [[allow]]
+name = "blake3"
+versions = ["1.8.7"]
+reason = "DJ, 2026-12-24: allow, version-pinned: blake3 is the studio hash and the format (content addresses and the D-1 block and record hashes), so it is not replaceable. Native because its build script compiles the upstream C and assembly (SIMD code paths, 26 files) with cc, as the detection rule for a build dependency on cc says; no system library is linked. Pinned to the version storage-kit locks; a new version needs a new look."
+
+[[allow]]
+name = "crc-fast"
+versions = ["1.9.0"]
+reason = "DJ, 2026-12-24: allow, version-pinned: crc-fast computes the CRC32, CRC32C and CRC64-NVME checksums that the AWS SDK for Rust (aws-smithy-checksums) adds to S3 requests; it is in a closure only through storage-kit's `s3` feature. Native only by the source scan: it has no build script (`build = false`) and compiles no C or assembly. The one C file it ships is libcrc_fast.h, the header of the C API it exports itself; no system library is linked. Pinned to the version storage-kit locks."
+
+[[allow]]
 name = "signal-hook"
 versions = ["0.3.18"]
 forbid_build_dependencies = ["cc"]
