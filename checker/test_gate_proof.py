@@ -2895,7 +2895,7 @@ class FirstPartyCommitted(unittest.TestCase):
     """The committed list: a reviewed, explicit set of names and nothing derived."""
 
     EXPECTED = {
-        "slashbuilder-apps-catalog", "slashbuilder-appserver-proto", "slashbuilder-errand-kit", "slashbuilder-identity-kit",
+        "slashbuilder-app-context-kit", "slashbuilder-apps-catalog", "slashbuilder-appserver-proto", "slashbuilder-errand-kit", "slashbuilder-identity-kit",
         "slashbuilder-message-kit", "slashbuilder-presenter-cbor", "slashbuilder-presenter-consent",
         "slashbuilder-presenter-core", "slashbuilder-presenter-lan", "slashbuilder-presenter-names",
         "slashbuilder-presenter-spec", "slashbuilder-presenter-trust", "slashbuilder-service-kit", "slashbuilder-spec-kit",
@@ -2911,7 +2911,7 @@ class FirstPartyCommitted(unittest.TestCase):
 
     def test_the_committed_list_names_public_repositories_or_says_private(self) -> None:
         public = {
-            "slash-builder/errand-kit", "slash-builder/identity-kit", "slash-builder/message-kit", "slash-builder/service-kit",
+            "slash-builder/app-context-kit", "slash-builder/errand-kit", "slash-builder/identity-kit", "slash-builder/message-kit", "slash-builder/service-kit",
             "slash-builder/spec-kit", "slash-builder/storage-kit", "slash-builder/substrate-kit",
         }
         policy = deps_check.load_policy(REPO_ROOT / "policy")

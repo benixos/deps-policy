@@ -26,6 +26,11 @@ allowed_owner_teams = ["github:slash-builder:crates"]
 allowed_owner_users = ["dlockamy"]
 
 [[crate]]
+name = "slashbuilder-app-context-kit"
+repo = "slash-builder/app-context-kit"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
 name = "slashbuilder-apps-catalog"
 repo = "private"
 owner_team = "github:slash-builder:crates"
