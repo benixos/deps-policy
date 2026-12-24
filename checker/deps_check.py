@@ -1440,6 +1440,37 @@ def _under(tracked: Iterable[str], rel_dir: str) -> list[str]:
     return [p for p in tracked if d in ("", ".") or p.startswith(d + "/")]
 
 
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _scan_control_names(repo: Path, rid: str, tracked: list[str] | None) -> list[Finding]:
+    """A file or directory name with a control character (a newline above all) is a finding, wherever it is.
+
+    `cargo tree` prints a directory name raw, so a newline in one turns a single package line into two, and either can
+    be made to look like a package the checker trusts. The parse and ``verify_path_nodes`` refuse what they can see; this
+    refuses the name itself, from the working tree and from the names git tracks, so that nothing depends on a forged
+    line being caught later. Symlinked directories are listed (os.walk does not enter them)."""
+    bad: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(repo):
+        d = Path(dirpath)
+        for name in [*dirnames, *filenames]:
+            if _CONTROL_RE.search(name):
+                bad.add((d / name).relative_to(repo).as_posix())
+        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+    for p in tracked or []:
+        if _CONTROL_RE.search(p):
+            bad.add(p)
+    return [
+        Finding(
+            "unsafe-path-name",
+            rid,
+            f"{p!r}: a name with a control character (a newline, for one) can split a `cargo tree` line into two forged ones; refusing (fail closed)",
+            p,
+        )
+        for p in sorted(bad)
+    ]
+
+
 def _member_files(repo: Path, rel_dir: str, tracked: list[str] | None = None) -> list[str]:
     """Every file of a member: what is on disk under it, plus every tracked path under it spelled exactly as git has it."""
     out = list(_under(tracked, rel_dir)) if tracked else []
@@ -1531,6 +1562,7 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
     except GitError as exc:
         tracked = None
         f.append(Finding("git-unreadable", rid, f"{exc}; the tracked file names cannot be compared with the owned directories (fail closed)"))
+    f.extend(_scan_control_names(repo, rid, tracked))
     if rules is None:
         f.append(Finding("codeowners", rid, "no CODEOWNERS file; first-party members must be CODEOWNERS-protected (DEP-1)"))
     else:

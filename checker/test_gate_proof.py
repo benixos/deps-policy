@@ -916,6 +916,59 @@ class GateProof(unittest.TestCase):
         self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
         self.assertIn("cargo-tree-failed", codes(findings), out)
 
+    def test_23i_a_newline_in_a_directory_name_is_refused_by_name_even_for_an_inherited_version(self) -> None:
+        # The review's fixture. The first-party `app` takes its version from the workspace (`version.workspace = true`), so
+        # the on-disk check cannot compare versions for it. An unlisted package that is also named `app`, at 0.3.0, sits in
+        # `crates/app)|\n<tail>` outside the workspace and is pulled in as a renamed path dependency. `cargo tree` prints
+        # its directory raw, so one line becomes two, both of which parse, and the first (`app v0.3.0` at crates/app, the
+        # real member, whose inherited version is not compared) passes the manifest check. Other checks fail this run too (the static scan, an ambiguous `-p app`);
+        # the point is that the NAME is refused by its own finding, so nothing depends on those.
+        repo_abs = self.fx.repo.resolve().as_posix()
+        for label, tail in {
+            "a fake registry source": "|zed v1.0.0 (registry+https://example.invalid/index",
+            "a fake path to crates/app": f"|app v0.2.0 ({repo_abs}/crates/app",
+            "a fake proc-macro": f"|app v0.2.0 (proc-macro) ({repo_abs}/crates/app",
+        }.items():
+            with self.subTest(tail=label):
+                odd = f"app)|\n{tail}"
+                write(self.fx.repo / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["crates/app"]\nexclude = [' + json.dumps(f"crates/{odd}") + ']\n\n[workspace.package]\nversion = "0.2.0"\n')
+                self.fx.app_deps["evil"] = '{ package = "app", path = ' + json.dumps(f"../{odd}") + " }"
+                self.fx.write_app()
+                manifest = self.fx.app_manifest
+                manifest.write_text(manifest.read_text().replace('version = "0.1.0"', "version.workspace = true"))
+                try:
+                    write(self.fx.repo / "crates" / odd / "Cargo.toml", '[package]\nname = "app"\nversion = "0.3.0"\nedition = "2021"\n')
+                    write(self.fx.repo / "crates" / odd / "src" / "lib.rs", "// forged\n")
+                except OSError as exc:
+                    self.skipTest(f"cannot create {odd!r}: {exc}")
+                self.fx.lock()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertIn("unsafe-path-name", codes(findings), out)
+                shutil.rmtree(self.fx.repo / "crates" / odd)
+
+    def test_23j_names_with_control_characters_are_found_on_disk_and_in_the_index(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            for name in ["ok dir", "caf\u00e9", "a\u2028b", "a\x85b", "├── x"]:  # not control characters
+                write(repo / name / "f.txt", "x\n")
+            self.assertEqual(deps_check._scan_control_names(repo, "r", None), [])
+            for bad in ["a\nb", "a\rb", "a\tb", "a\x1fb", "a\x7fb"]:
+                with self.subTest(name=bad):
+                    try:
+                        write(repo / "d" / bad / "f.txt", "x\n")
+                    except OSError as exc:
+                        self.skipTest(f"cannot create {bad!r}: {exc}")
+                    (found,) = deps_check._scan_control_names(repo, "r", None)
+                    self.assertEqual((found.code, found.crate), ("unsafe-path-name", f"d/{bad}"))
+                    shutil.rmtree(repo / "d")
+            write(repo / "plain" / "f\ng.txt", "x\n")  # a file name, not only a directory name
+            self.assertEqual([f.crate for f in deps_check._scan_control_names(repo, "r", None)], ["plain/f\ng.txt"])
+            shutil.rmtree(repo / "plain")
+            # A name only the index has (nothing on disk), and a file name, are found too; an ordinary index is not.
+            self.assertEqual([f.crate for f in deps_check._scan_control_names(repo, "r", ["a/b", "a/b\nc.rs"])], ["a/b\nc.rs"])
+            self.assertEqual(deps_check._scan_control_names(repo, "r", ["a/b", "c/d.rs"]), [])
+
     def test_23d_parse_tree_reads_the_source_of_a_path_crate_exactly(self) -> None:
         parse = deps_check.parse_tree
         for src in ["/r/crates/a|b", "/r/crates/a (x)", "/r/crates/a)", "/r/crates/a) (proc-macro", "/r/crates/├── x", "/r/(((", "/r/a (*)", "C:\\r\\a|b"]:
@@ -965,6 +1018,8 @@ class GateProof(unittest.TestCase):
             "a b|alpha v1.0.0|",  # whitespace in the features
             "|alpha|",
             "|alpha v1.0.0 (/r/a)|\n|forged",
+            "|m v1.0.0 (/r/m)x (*)",  # a repeat marker with no closing `|` before it: not cargo's, and not a source that ends in `(*)`
+            "|m v1.0.0 (/r/m) (*)",
         ]:
             with self.subTest(line=bad):
                 with self.assertRaises(RuntimeError):
