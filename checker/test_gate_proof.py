@@ -74,6 +74,10 @@ VENDORED = {
     # A native crate (a build script on cc, as blake3's) with two versions, for the version-pin tests; no other test depends on it.
     ("hashy", "1.0.0"): {"build_rs": True, "build_deps": {"cc": "1"}},
     ("hashy", "1.0.1"): {"build_rs": True, "build_deps": {"cc": "1"}},
+    # Versions that a prefix or a build-metadata match of "1.0.1" would let through: the ruling must be for that version exactly.
+    ("hashy", "1.0.10"): {"build_rs": True, "build_deps": {"cc": "1"}},
+    ("hashy", "1.0.1-rc1"): {"build_rs": True, "build_deps": {"cc": "1"}},
+    ("hashm", "1.0.1+x"): {"build_rs": True, "build_deps": {"cc": "1"}},
     ("sighook", "0.3.18"): {
         "build_rs": True,
         "extra_toml": '[features]\ndefault = ["channel"]\nchannel = []\nextended-siginfo-raw = ["dep:cc"]\n[build-dependencies]\ncc = { version = "1.0.0", optional = true }\n',
@@ -552,6 +556,39 @@ class GateProof(unittest.TestCase):
         self.add_dep("hashy", '"=1.0.0"')
         self.fx.lock()
         self.assertFailsClosed("native-unruled", "hashy@1.0.0")
+
+    def test_09e_a_native_allow_is_for_the_exact_version_not_a_prefix_of_it(self) -> None:
+        # A ruling for 1.0.1 does not cover 1.0.10 (a prefix match), 1.0.1-rc1 (a pre-release) or 1.0.1+x (build metadata).
+        listed = [("hashy", "1.0.1"), ("hashy", "1.0.10"), ("hashy", "1.0.1-rc1"), ("hashm", "1.0.1+x")]
+        for name, ver in listed:
+            self.fx.foundation.append(entry(name, ver, ["runtime"], build_script=True, features=[]))
+        self.fx.native_allow = [
+            '[[allow]]\nname = "hashy"\nversions = ["1.0.1"]\nreason = "fixture ruling"',
+            '[[allow]]\nname = "hashm"\nversions = ["1.0.1"]\nreason = "fixture ruling"',
+        ]
+        self.fx.budget = 5
+        self.fx.write_policy()
+        # Control: the pinned version is allowed.
+        self.add_dep("hashy", '"=1.0.1"')
+        self.fx.lock()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        for ver in ("1.0.10", "1.0.1-rc1"):
+            self.add_dep("hashy", f'"={ver}"')
+            self.fx.lock()
+            self.assertFailsClosed("native-unruled", f"hashy@{ver}")
+        self.fx.app_deps.pop("hashy")
+        self.add_dep("hashm", '"=1.0.1"')  # the only version of hashm in the vendor is 1.0.1+x
+        self.fx.lock()
+        self.assertFailsClosed("native-unruled", "hashm@1.0.1+x")
+
+    def test_09f_the_native_version_match_is_exact_on_its_own(self) -> None:
+        rules = [deps_check.NativeRule(name="x", reason="r", versions=["1.0.1"])]
+        self.assertIsNotNone(deps_check._native_match(rules, "x", "1.0.1"))
+        for v in ("1.0.10", "1.0.1-rc1", "1.0.1+x", "1.0", "1.0.", "1", "", "1.0.1 ", "11.0.1"):
+            self.assertIsNone(deps_check._native_match(rules, "x", v), v)
+        self.assertIsNone(deps_check._native_match(rules, "xy", "1.0.1"))
 
     def test_09c_native_allow_forbid_build_dep_and_feature_catch_non_privileged(self) -> None:
         # Even on a non-privileged artifact (where foundation.toml allowed_features is not checked),
