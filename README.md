@@ -79,8 +79,11 @@ cargo-deny cannot express checksums, per-artifact exceptions, scopes or budgets,
 A crate the studio publishes on crates.io is first-party, not third-party. `policy/first_party.toml` lists each one by its
 exact name (`slashbuilder-presenter-core`, never `slashbuilder-*`), with `repo` (its public source repository as `owner/name`, or
 `private` when that repository is not public, because this registry never names a private repository) and
-`owner_team = "github:slash-builder:crates"`, the team every listed crate must have as a crates.io owner. The file is optional:
-without it nothing is first-party, which only ever counts more.
+`owner_team = "github:slash-builder:crates"`, the team every listed crate must have as a crates.io owner. Two required top-level
+keys, `allowed_owner_teams` and `allowed_owner_users`, are the owner allowlist: every owner a listed crate may have, and
+nobody else (exact lowercase logins, no duplicates, no glob or whitespace; an empty list allows none of that kind). A file that
+lists crates without them is a policy error (exit 2), not a pass. The file as a whole is optional: without it nothing is
+first-party, which only ever counts more.
 
 For a root that depends on a listed crate:
 
@@ -103,17 +106,25 @@ For a root that depends on a listed crate:
   itself. An overlay root benefits from the public list like any other root.
 - **`generate-deny`** allows a listed name at any release instead of the exact `name@version` lines a Foundation crate gets.
 
-The checker is offline, so it cannot see who owns a name on crates.io. `check-first-party --online` does: it asks
-`https://crates.io/api/v1/crates/<name>/owner_team` for each listed crate (one request per second, with a plain user agent) and
-fails, exit 1, for a crate that is not published, whose answer is not the expected shape, that does not have the owner team
-(an exact `login` of `kind` `team`), or that it cannot reach. Without `--online` the command refuses to run, so the offline gate
-is never mistaken for the owner check. CI runs it when `policy/first_party.toml` changes. To add a crate: publish it, add the
+The checker is offline, so it cannot see who owns a name on crates.io. `check-first-party --online` does: for each listed crate it
+asks `https://crates.io/api/v1/crates/<name>/owner_team` and then `.../owner_user` (two requests, each at least `--delay` seconds
+apart, 1.1 by default, with a plain user agent) and fails that crate, exit 1, if it is not published, if an answer is not the
+expected shape, if the owner team is missing (an exact `login` of `kind` `team`), if it has any owner team or owner user that
+is not on the allowlist (or whose `kind` is not the one asked for), or if it cannot be reached. The other crates are still
+checked and every failure is reported. Without `--online` the command refuses to run, so the offline gate is never mistaken for
+the owner check. CI runs it when `policy/first_party.toml` changes in a pull request, and every Monday (and on demand) as a
+separate scheduled workflow, so an owner added on crates.io is noticed within a week. To add a crate: publish it, add the
 team as an owner on crates.io, then add its entry here. The list is a reviewed change, and a crate that is missing the team
-cannot be added.
+cannot be added. A new owner that is legitimate is a reviewed change to the allowlist.
 
-Not covered: the other owners of a listed crate (the check asks for the team, not for the absence of other owners), and the
-contents of a release. A first-party crate with a build script or a proc macro is not held to the `build` or `proc-macro` scope
-rules, as a path member is not.
+The weekly workflow has no alert of its own: a failed run only appears in the Actions tab and emails whoever last edited the
+schedule line, and GitHub switches scheduled workflows off on a public repository after 60 days without repository activity. So
+look at the last scheduled run when you review this registry, and re-enable it if it was switched off. (The workflow keeps a
+read-only token on purpose, so it does not open an issue on failure.)
+
+Not covered: the contents of a release, and an owner added and removed between two runs.
+A first-party crate with a build script or a proc macro is not held to the `build` or `proc-macro` scope rules, as a path
+member is not.
 
 ## Overlays: private repositories carry their own roots
 

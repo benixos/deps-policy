@@ -13,9 +13,22 @@
 # repo: the public source repository (owner/name), or "private" when that repository is not public (this registry never
 #       names a private repository).
 # owner_team: the crates.io owner team every listed crate must have. The checker is offline, so this is verified by
-#       `python3 checker/deps_check.py check-first-party --online`, which CI runs when this file changes. Adding a crate
-#       here is a reviewed change that first needs the team as an owner on crates.io.
+#       `python3 checker/deps_check.py check-first-party --online`, which CI runs when this file changes and once a week.
+#       Adding a crate here is a reviewed change that first needs the team as an owner on crates.io.
+# allowed_owner_teams, allowed_owner_users: every owner a listed crate may have on crates.io, and nobody else. The online
+#       check asks for each crate's owner teams and owner users, and an owner that is not on these lists is a failure for
+#       that crate, so a new owner added on crates.io is noticed at the next run. Exact lowercase logins as crates.io
+#       reports them (a team is github:<org>:<team>), no duplicates, no glob, no whitespace; both keys are required here
+#       (an empty list means no owner of that kind is allowed), an overlay cannot carry them, and every `owner_team`
+#       below must be in allowed_owner_teams. Widening an allowlist is a reviewed change to this file.
 schema = 1
+allowed_owner_teams = ["github:slash-builder:crates"]
+allowed_owner_users = ["dlockamy"]
+
+[[crate]]
+name = "slashbuilder-app-context-kit"
+repo = "slash-builder/app-context-kit"
+owner_team = "github:slash-builder:crates"
 
 [[crate]]
 name = "slashbuilder-apps-catalog"

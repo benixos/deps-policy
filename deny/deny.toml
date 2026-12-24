@@ -52,6 +52,7 @@ allow = [
     { crate = "venue-keepalive", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "venue-native", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "venue-node", reason = "T0 first-party (CODEOWNERS)" },
+    { crate = "slashbuilder-app-context-kit", reason = "first-party published crate (policy/first_party.toml)" },
     { crate = "slashbuilder-apps-catalog", reason = "first-party published crate (policy/first_party.toml)" },
     { crate = "slashbuilder-appserver-proto", reason = "first-party published crate (policy/first_party.toml)" },
     { crate = "slashbuilder-presenter-cbor", reason = "first-party published crate (policy/first_party.toml)" },

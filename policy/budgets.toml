@@ -111,9 +111,9 @@ id = "message-kit"
 root = "message-kit"
 package = "slashbuilder-message-kit"
 baseline = 59
-ceiling = 59
+ceiling = 27
 ruled_by = "DJ (delegated), 2026-12-20: register the public line repos"
-note = "message-kit 669fc4b (baseline v0); 59 on aarch64 Linux, x86_64 Linux; 57 on aarch64 macOS, x86_64 macOS (default features (runtime); includes the prost-build and protox build closure)."
+note = "message-kit 669fc4b (baseline v0); 59 on aarch64 Linux, x86_64 Linux; 57 on aarch64 macOS, x86_64 macOS (default features (runtime); includes the prost-build and protox build closure). Ceiling lowered from 59 to 27 (measured; the baseline stays the re-baseline figure)."
 
 [[artifact]]
 id = "fabric-kit"
