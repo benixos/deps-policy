@@ -820,6 +820,182 @@ class GateProof(unittest.TestCase):
         self.assertIn("build-dependency on pkg-config", info.native_reasons)
 
 
+    # 23: `cargo tree` prints the directory of a path crate raw, and a directory name may contain `|`, `(`, `)` and more.
+    # A member in such a directory that is named like a Foundation crate was read as a crates.io crate and passed strict.
+    ODD_DIRS = ["a|b", "a (x)", "a) (proc-macro", "a (proc-macro)", "├── x", "a|b (c)|", "a\u2028b", "a\x85b"]
+
+    def add_member(self, rel_dir: str, name: str, version: str = "1.0.0") -> None:
+        members = ", ".join(json.dumps(m) for m in ["crates/app", rel_dir])
+        write(self.fx.repo / "Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\n')
+        write(self.fx.repo / rel_dir / "Cargo.toml", f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n')
+        write(self.fx.repo / rel_dir / "src" / "lib.rs", "// member\n")
+
+    def test_23_a_first_party_member_in_an_odd_directory_is_read_correctly(self) -> None:
+        # The control: the same directories, listed as first-party and covered by CODEOWNERS, pass strict with no finding.
+        # So the parse is right for these names, not merely refusing everything.
+        for odd in self.ODD_DIRS:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                self.add_member(rel, "weird")
+                self.fx.first_party = [("app", "crates/app"), ("weird", rel)]
+                self.fx.write_policy()
+                self.fx.lock()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_OK, out)
+                self.assertEqual(findings, [], out)
+
+    def test_23b_a_foundation_named_member_in_an_odd_directory_is_not_first_party(self) -> None:
+        # The attack: `app` already uses the registry crate alpha 1.0.0 (Foundation-listed). A second member, named alpha
+        # 1.0.0, in a directory that is NOT on the first-party list. Before the fix the `|` or `(` in its directory made
+        # the checker read it as the registry crate, and strict passed with no finding.
+        for odd in self.ODD_DIRS:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                self.add_member(rel, "alpha")
+                self.fx.lock()
+                findings = self.assertFailsClosed("path-not-first-party", rel)
+                self.assertEqual(codes(findings), {"path-not-first-party"}, findings)
+
+    def test_23c_a_directory_name_that_splits_the_line_fails_closed(self) -> None:
+        # A newline in a directory name cuts one `cargo tree` line in two; either half can look like a package. Whatever the
+        # halves look like, the run must fail and never pass.
+        for odd in ["a\nb", "a)\n|alpha v1.0.0 (/x", "a\r\nb"]:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                try:
+                    self.add_member(rel, "alpha")
+                except OSError as exc:  # a filesystem that cannot hold the name cannot be attacked with it either
+                    self.skipTest(f"cannot create {odd!r}: {exc}")
+                self.fx.lock()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertTrue(findings, out)
+
+    def test_23g_a_dev_dependency_cycle_between_members_still_parses(self) -> None:
+        # Cargo prints ` (*)` after a package it has already shown, and does so even with --no-dedupe when members form a
+        # cycle through a dev-dependency. The marker comes after our closing `|`, so it is not read as part of the directory.
+        for odd in ["helper", "a (*)", "a) (*"]:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                members = ", ".join(json.dumps(m) for m in ["crates/app", rel])
+                write(self.fx.repo / "Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\n')
+                write(self.fx.repo / rel / "Cargo.toml", '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\napp = { path = "../app" }\n')
+                write(self.fx.repo / rel / "src" / "lib.rs", "// helper\n")
+                self.fx.app_dev["helper"] = "{ path = " + json.dumps(f"../{odd}") + " }"
+                self.fx.write_app()
+                self.fx.first_party = [("app", "crates/app"), ("helper", rel)]
+                self.fx.write_policy()
+                self.fx.lock()
+                proc = subprocess.run(
+                    ["cargo", "tree", "--manifest-path", str(self.fx.repo / "Cargo.toml"), "--workspace", "-e", "normal,build,dev", "--no-dedupe",
+                     "--locked", "--offline", "--prefix", "indent", "--format", deps_check._TREE_FORMAT, "--charset", "utf8",
+                     "--config", 'source.crates-io.replace-with="deps-check-vendored"',
+                     "--config", f'source.deps-check-vendored.directory="{self.fx.vendor.as_posix()}"'],
+                    cwd=self.base_dir(), env=self.fx.env(), capture_output=True, text=True,
+                )
+                self.assertIn("| (*)", proc.stdout, "the fixture must really make cargo print its repeat marker\n" + proc.stdout + proc.stderr)
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_OK, out)
+                self.assertEqual(findings, [], out)
+
+    def base_dir(self) -> Path:
+        return Path(self._tmp.name)
+
+    def test_23h_two_lines_forged_from_one_directory_name_are_caught_on_disk(self) -> None:
+        # The directory name closes the line early and starts a second one, and both halves are valid lines. The first even
+        # names a first-party path (`crates/app`) and a Foundation crate. Only the check that the package at that path is the
+        # package the line names (`app` is not `alpha`) stops it.
+        odd = "app)|\n|beta v1.0.0 (x"
+        rel = f"crates/{odd}"
+        try:
+            self.add_member(rel, "alpha")
+        except OSError as exc:
+            self.skipTest(f"cannot create {odd!r}: {exc}")
+        self.fx.lock()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("cargo-tree-failed", codes(findings), out)
+
+    def test_23d_parse_tree_reads_the_source_of_a_path_crate_exactly(self) -> None:
+        parse = deps_check.parse_tree
+        for src in ["/r/crates/a|b", "/r/crates/a (x)", "/r/crates/a)", "/r/crates/a) (proc-macro", "/r/crates/├── x", "/r/(((", "/r/a (*)", "C:\\r\\a|b"]:
+            with self.subTest(source=src):
+                (n,) = parse(f"default,std|alpha v1.0.0 ({src})|")
+                self.assertTrue(n.is_path)
+                self.assertEqual(n.path, src)
+                self.assertFalse(n.proc_macro)
+                self.assertEqual((n.name, n.version, n.features, n.depth), ("alpha", "1.0.0", ["default", "std"], 0))
+        # `(proc-macro)` is cargo's marker only where cargo puts it: before the source. At the end it is part of the directory.
+        (n,) = parse("|m v1.0.0 (proc-macro) (/r/m)|")
+        self.assertEqual((n.proc_macro, n.path), (True, "/r/m"))
+        (n,) = parse("|m v1.0.0 (/r/m) (proc-macro)|")
+        self.assertEqual((n.proc_macro, n.path), (False, "/r/m) (proc-macro"))
+        (n,) = parse("|m v1.0.0 (proc-macro) (/r/m) (proc-macro)|")
+        self.assertEqual((n.proc_macro, n.path), (True, "/r/m) (proc-macro"))
+        # `(*)` is cargo's marker for a package it has already printed, and it comes after the closing `|`; inside the
+        # directory name it is just text, so the two cannot be confused.
+        (n,) = parse("|m v1.0.0 (/r/m)| (*)")
+        self.assertEqual(n.path, "/r/m")
+        (n,) = parse("|m v1.0.0 (/r/m) (*)|")
+        self.assertEqual(n.path, "/r/m) (*")
+        (n,) = parse("|m v1.0.0 (/r/m) (*)| (*)")
+        self.assertEqual(n.path, "/r/m) (*")
+        # Depth comes from the start of the line only: a `├── ` inside a directory name is not a branch.
+        a, b = parse("|app v0.1.0 (/r/app)|\n└── |alpha v1.0.0 (/r/├── x)|")
+        self.assertEqual((a.depth, b.depth, b.parent, b.path), (0, 1, a, "/r/├── x"))
+        # No source: a crates.io crate. A git or registry source that is not a path is kept as written.
+        (n,) = parse("|alpha v1.0.0|")
+        self.assertIsNone(n.source)
+        (n,) = parse("|alpha v1.0.0 (https://example.invalid/x#abc)|")
+        self.assertEqual((n.is_path, n.source), (False, "https://example.invalid/x#abc"))
+
+    def test_23e_parse_tree_raises_on_a_line_it_cannot_read(self) -> None:
+        # Never skipped: every one of these raises, which `analyse_root` reports as `cargo-tree-failed`.
+        for bad in [
+            "|alpha v1.0.0 (/r/a",  # a directory name cut by a newline: no closing `|`
+            "|alpha v1.0.0 (/r/a)",  # no closing `|`
+            "|alpha v1.0.0 (/r/a|",  # the closing `|` is there but the source is not closed
+            "alpha v1.0.0 (/r/a)|",  # the old layout, with the path first
+            "|alpha v1.0.0 extra|",
+            "|alpha v1.0.0 xyz)|",  # closed but never opened
+            "|alpha v1.0.0(/r/a)|",  # no space before the source
+            "|alpha v1.0.0 ()|",
+            "|alpha v1.0.0 (proc-macro|",
+            "alpha v1.0.0|",  # no separator
+            "a b|alpha v1.0.0|",  # whitespace in the features
+            "|alpha|",
+            "|alpha v1.0.0 (/r/a)|\n|forged",
+        ]:
+            with self.subTest(line=bad):
+                with self.assertRaises(RuntimeError):
+                    deps_check.parse_tree(bad)
+
+    def test_23f_a_path_package_must_be_the_package_on_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "a|b"
+            write(d / "Cargo.toml", '[package]\nname = "alpha"\nversion = "1.0.0"\n')
+            write(Path(td) / "inherit" / "Cargo.toml", '[package]\nname = "alpha"\nversion.workspace = true\n')
+
+            def nodes(path: Path, name: str = "alpha", ver: str = "1.0.0") -> list:
+                return deps_check.parse_tree(f"|{name} v{ver} ({path})|")
+
+            deps_check.verify_path_nodes(nodes(d))
+            deps_check.verify_path_nodes(nodes(Path(td) / "inherit"))  # an inherited version is a table, so it is not compared
+            deps_check.verify_path_nodes([n for n in deps_check.parse_tree("|alpha v1.0.0|")])  # a registry crate has no path
+            for label, bad in {
+                "another name": nodes(d, "beta"),
+                "another version": nodes(d, "alpha", "2.0.0"),
+                "no such directory": nodes(Path(td) / "missing"),
+                "no manifest": nodes(Path(td)),
+            }.items():
+                with self.subTest(case=label):
+                    with self.assertRaises(deps_check.CargoError):
+                        deps_check.verify_path_nodes(bad)
+            write(Path(td) / "broken" / "Cargo.toml", "[package\n")
+            with self.assertRaises(deps_check.CargoError):
+                deps_check.verify_path_nodes(nodes(Path(td) / "broken"))
+
+
 class OverlayFixture(Fixture):
     """The same synthetic repo, but its root and budget come from its OWN deps/ overlay .
 
@@ -1825,15 +2001,15 @@ class Units(unittest.TestCase):
     def test_parse_tree_scopes(self) -> None:
         text = "\n".join(
             [
-                "app v0.1.0 (/r/crates/app)|",
-                "├── alpha v1.0.0|",
-                "│   └── gamma v1.0.0|",
-                "└── macro-a v1.0.0 (proc-macro)|",
-                "    └── syn v2.0.0|",
+                "|app v0.1.0 (/r/crates/app)|",
+                "├── |alpha v1.0.0|",
+                "│   └── |gamma v1.0.0|",
+                "└── |macro-a v1.0.0 (proc-macro)|",
+                "    └── |syn v2.0.0|",
                 "[build-dependencies]",
-                "└── cc v1.0.0|",
+                "└── |cc v1.0.0|",
                 "[dev-dependencies]",
-                "└── devonly v1.0.0|",
+                "└── |devonly v1.0.0|",
             ]
         )
         nodes = {n.name: n for n in deps_check.parse_tree(text)}

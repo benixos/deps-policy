@@ -839,24 +839,51 @@ class Node:
         return self.source[5:] if self.is_path else None
 
 
-_LINE_RE = re.compile(r"^(?P<name>[A-Za-z0-9_\-]+) v(?P<ver>[^\s|]+)(?P<rest>[^|]*)\|(?P<feat>.*)$")
-_GROUP_RE = re.compile(r"\(([^()]*)\)")
-_BRANCHES = ("├── ", "└── ")
+# One `cargo tree` line is `<prefix><features>|<package>|`. The features come FIRST because a feature name can never contain
+# `|` or whitespace, whereas the package text ends in the source of a path crate, which is a directory name and may contain
+# anything (`|`, `(`, `)`, ` (proc-macro)`, ` (*)`). Putting the path last makes the split at the first `|` exact. With the
+# path first, a member in `crates/a|b` or `crates/a (x)` was read as a registry crate with no source, and so was never
+# checked as a path member. The closing `|` is there because cargo appends ` (*)` itself after the format, to a package it
+# has already printed (a dev-dependency cycle shows it even with --no-dedupe): the line then ends `| (*)` and otherwise `|`,
+# so the marker cannot be mistaken for the end of a directory name.
+_TREE_FORMAT = "{f}|{p}|"
+_FEATURES_RE = re.compile(r"^(?P<feat>[^|\s]*)\|(?P<pkg>.*)$")
+# `{p}` is `name vVERSION`, then ` (proc-macro)` if the crate is one, then ` (SOURCE)` for anything that is not crates.io. The
+# marker is a fixed prefix and the source always ends the text, so neither can be confused with a directory name.
+_PKG_RE = re.compile(r"^(?P<name>[A-Za-z0-9_\-]+) v(?P<ver>[^\s|()]+)(?P<rest>.*)$")
+_PROC_MACRO_MARK = " (proc-macro)"
+# 4 columns per level: `│   ` or `    ` for each ancestor, then `├── ` or `└── `. Matched from the start of the line only, so
+# a directory name that contains `├── ` cannot be read as a branch.
+_PREFIX_RE = re.compile(r"^(?:(?:│   |    )*(?:├── |└── ))?")
+_ABS_PATH_RE = re.compile(r"^(?:/|[A-Za-z]:[\\/])")
+
+
+def _split_source(rest: str) -> tuple[bool, str | None]:
+    """Split what follows `name vVERSION` into (is proc-macro, source). Anything else is not a line cargo prints."""
+    pm = rest.startswith(_PROC_MACRO_MARK)
+    if pm:
+        rest = rest[len(_PROC_MACRO_MARK) :]
+    if rest == "":
+        return pm, None
+    if len(rest) < 4 or not rest.startswith(" (") or not rest.endswith(")"):
+        raise RuntimeError(f"unparseable package text after the version: {rest!r}")
+    return pm, rest[2:-1]
 
 
 def parse_tree(text: str) -> list[Node]:
-    """Parse ``cargo tree --prefix indent --no-dedupe --format '{p}|{f}'`` output."""
+    """Parse ``cargo tree --prefix indent --no-dedupe --format '{f}|{p}|'`` output.
+
+    The parse is injective or it raises: every line that is not a dependency-kind header must have exactly the shape above,
+    and the source of a path crate is whatever stands between ` (` and the closing `)` that ends the line, however many
+    `|`, `(` or `)` it contains. A line that does not fit (for example one cut in two by a newline in a directory name)
+    raises RuntimeError, which the caller reports as a ``cargo-tree-failed`` finding. Nothing is skipped."""
     nodes: list[Node] = []
     stack: list[Node] = []
-    for raw in text.splitlines():
+    # Not splitlines(): that also splits on \r, \x85, U+2028 and others, which are ordinary characters in a directory name.
+    for raw in text.split("\n"):
         if not raw.strip():
             stack = []
             continue
-        idx = -1
-        for b in _BRANCHES:
-            k = raw.find(b)
-            if k != -1 and (idx == -1 or k < idx):
-                idx = k
         stripped = raw.lstrip("│ ")
         if stripped.startswith("[") and stripped.rstrip().endswith("dependencies]"):
             col = len(raw) - len(stripped)
@@ -865,21 +892,24 @@ def parse_tree(text: str) -> list[Node]:
             if pdepth < len(stack):
                 stack[pdepth].current_kind = kind
             continue
-        if idx == -1:
-            depth, body = 0, raw.strip()
+        pm_ = _PREFIX_RE.match(raw)
+        depth = pm_.end() // 4
+        fm = _FEATURES_RE.match(raw[pm_.end() :])
+        pkg_text = fm.group("pkg") if fm else ""
+        if pkg_text.endswith("| (*)"):  # a package cargo has already printed; the node is the same, its children are not repeated
+            pkg_text = pkg_text[:-5]
+        elif pkg_text.endswith("|"):
+            pkg_text = pkg_text[:-1]
         else:
-            depth, body = idx // 4 + 1, raw[idx + 4 :]
-        m = _LINE_RE.match(body.strip())
-        if not m:
+            fm = None
+        m = _PKG_RE.match(pkg_text) if fm else None
+        if fm is None or m is None:
             raise RuntimeError(f"unparseable cargo tree line: {raw!r}")
-        groups = _GROUP_RE.findall(m.group("rest"))
-        proc_macro = "proc-macro" in groups
+        proc_macro, source = _split_source(m.group("rest"))
         src = None
-        for g in groups:
-            if g in ("proc-macro", "*"):
-                continue
-            src = ("path:" + g) if g.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", g) else g
-        feats = [f for f in m.group("feat").strip().split(",") if f]
+        if source is not None:
+            src = ("path:" + source) if _ABS_PATH_RE.match(source) else source
+        feats = [f for f in fm.group("feat").split(",") if f]
         stack = stack[:depth]
         parent = stack[depth - 1] if depth > 0 and len(stack) >= depth else None
         edge = "root" if parent is None else parent.current_kind
@@ -901,6 +931,33 @@ def parse_tree(text: str) -> list[Node]:
         stack.append(node)
         nodes.append(node)
     return nodes
+
+
+def verify_path_nodes(nodes: list[Node]) -> None:
+    """Every path package the tree names must be, on disk, the package the line says it is.
+
+    The parse above is exact for what cargo prints; this closes the one case it cannot see, a directory name that contains a
+    newline (cargo prints it raw, so one package becomes two lines, either of which can look like a package). A source that
+    is not a directory holding a manifest for that name and version raises CargoError, a ``cargo-tree-failed`` finding."""
+    seen: dict[str, tuple[str, str | None]] = {}
+    for n in nodes:
+        if not n.is_path:
+            continue
+        d = n.path or ""
+        if d not in seen:
+            try:
+                with open(os.path.join(d, "Cargo.toml"), "rb") as fh:
+                    pkg = tomllib.load(fh).get("package", {})
+            except _TOML_ERRORS as exc:
+                raise CargoError(f"path package {n.name} v{n.version}: no readable manifest in {d!r} ({type(exc).__name__}); refusing (fail closed)") from None
+            name = pkg.get("name") if isinstance(pkg, dict) else None
+            ver = pkg.get("version") if isinstance(pkg, dict) else None
+            seen[d] = (name if isinstance(name, str) else "", ver if isinstance(ver, str) else None)  # inherited versions are tables
+        name, ver = seen[d]
+        if name != n.name or (ver is not None and ver != n.version):
+            raise CargoError(
+                f"path package {n.name} v{n.version} at {d!r}: the manifest there is {name or '?'} v{ver or '?'}; refusing (fail closed)"
+            )
 
 
 class CargoError(Exception):
@@ -931,7 +988,7 @@ def run_cargo_tree(
         cmd.append("--no-default-features")
     if features:
         cmd += ["-F", ",".join(features)]
-    cmd += ["-e", edges, "--no-dedupe", "--prefix", "indent", "--format", "{p}|{f}", "--charset", "utf8"]
+    cmd += ["-e", edges, "--no-dedupe", "--prefix", "indent", "--format", _TREE_FORMAT, "--charset", "utf8"]
     for t in targets:
         cmd.append(f"--target={t}")
     if vendor_dir is not None:
@@ -947,7 +1004,9 @@ def run_cargo_tree(
         proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise CargoError(f"{' '.join(cmd[:6])} ... failed ({proc.returncode}): {proc.stderr.strip()[-800:]}")
-    return parse_tree(proc.stdout)
+    nodes = parse_tree(proc.stdout)
+    verify_path_nodes(nodes)
+    return nodes
 
 
 # --------------------------------------------------------------------------- lock and sources
