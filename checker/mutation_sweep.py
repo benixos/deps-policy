@@ -724,7 +724,7 @@ class Sweep:
 def report(rules: list[Rule], outs: list[Outcome], idx: _Index, equiv: dict[str, dict], full: bool, out=sys.stdout) -> int:
     stale_equiv = [o.mutant.id for o in outs if o.status == "killed" and o.mutant.id in equiv]
     for o in outs:
-        if o.status in ("survived", "unreached") and o.mutant.id in equiv:
+        if o.status == "survived" and o.mutant.id in equiv:  # a line no test reaches is never equivalent
             o.status = "equivalent"
     outs.sort(key=lambda o: (o.mutant.rule, o.mutant.id))
     print(f"{'rule':<14}{'req':<5}{'mutants':>8}{'killed':>8}{'survived':>9}{'equiv':>7}  title", file=out)
@@ -793,6 +793,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     ap.add_argument("--killers", action="store_true", help="after the report, print which test killed each killed mutant (the first to fail; it can differ between runs)")
     ap.add_argument("--coverage-cache", metavar="FILE", help="reuse (or write) the traced control run in FILE while the checker and the tests are byte-identical; local use only")
+    ap.add_argument("--only-equivalents", action="store_true", help="run only the allow-listed mutants (implies --audit-equivalents): the audit on its own")
     ap.add_argument("--audit-equivalents", action="store_true", help="also run the allow-listed mutants, to find an entry the suite now kills")
     args = ap.parse_args(argv)
     if args.jobs < 1 or args.timeout < 1 or (args.sample is not None and args.sample < 1):
@@ -806,7 +807,9 @@ def main(argv: list[str] | None = None) -> int:
         unknown = sorted(set(args.rule) - known)
         if unknown:
             raise HarnessError(f"unknown rule(s) {unknown}; known: {sorted(known)}")
-        chosen = [m for m in mutants if (not args.rule or m.rule in args.rule) and (not args.mutant or m.id in args.mutant)]
+        if args.only_equivalents:
+            args.audit_equivalents = True
+        chosen = [m for m in mutants if (not args.only_equivalents or m.id in equiv) and (not args.rule or m.rule in args.rule) and (not args.mutant or m.id in args.mutant)]
         missing = sorted(set(args.mutant) - {m.id for m in mutants})
         if missing:
             raise HarnessError(f"unknown mutant id(s) {missing}")
@@ -821,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.sample is not None and args.sample < len(chosen):
             picked = set(random.Random(args.seed).sample([m.id for m in chosen], args.sample))
             chosen = [m for m in chosen if m.id in picked]
-        full = not args.rule and not args.mutant and args.sample is None and shard is None
+        full = not args.rule and not args.mutant and args.sample is None and shard is None and not args.only_equivalents
         if args.list:
             list_mutants(rules, chosen, equiv)
             if args.show_diff:
@@ -836,6 +839,14 @@ def main(argv: list[str] | None = None) -> int:
             if cache is not None and root in cache.parents:
                 raise HarnessError("--coverage-cache must be outside the tree being swept")
             sw.trace(sw.list_tests(), cache)
+            # An allow-listed mutant is not run by default, so check without running it that some test reaches its line: a
+            # line no test executes is untested, not equivalent, and listing it would hide that.
+            unreached = sorted(m.id for m in chosen if m.id in equiv and not sw.tests_for(idx, m))
+            if unreached:
+                raise HarnessError(
+                    f"{EQUIV_FILE} lists {unreached}, but no test executes the changed line(s): that is a missing test, not an "
+                    "equivalent mutant. Write the test (or remove the dead code) and drop the entry"
+                )
             to_run = [m for m in chosen if args.audit_equivalents or m.id not in equiv]
             running = {m.id for m in to_run}
             log(f"running {len(to_run)} mutants on {args.jobs} workers ({len(chosen) - len(to_run)} allow-listed as equivalent, not run)")

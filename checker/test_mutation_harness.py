@@ -202,6 +202,23 @@ class SweepBehaviour(unittest.TestCase):
             self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
             self.assertIn("harness error", proc.stderr)
 
+    def test_an_allow_listed_mutant_on_a_line_no_test_reaches_is_a_harness_error_not_an_equivalent(self) -> None:
+        self.toy.write("checker/mutants.toml", TOY_MUTANTS + '\n[[mutant]]\nid = "R-REQ/clamp"\nrule = "R-REQ"\nold = "min(value, 100)"\nnew = "max(value, 100)"\n')
+        _, _, mutants, _ = ms.collect(self.toy.root)
+        fp = next(m for m in mutants if m.id == "R-REQ/clamp").fingerprint
+        unlisted = self.toy.sweep()
+        self.assertEqual(unlisted.returncode, 1, unlisted.stdout + unlisted.stderr)  # unreached: a survivor
+        self.toy.write(
+            "checker/equivalent_mutants.toml",
+            f'schema = 1\n[[equivalent]]\nid = "R-REQ/clamp"\nfingerprint = "{fp}"\n'
+            'reason = "listed as equivalent, but nothing in the tests ever runs clamp, so it is untested"\n',
+        )
+        for extra in ((), ("--audit-equivalents",)):
+            proc = self.toy.sweep(*extra)
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("no test executes the changed line", proc.stderr)
+            self.assertIn("R-REQ/clamp", proc.stderr)
+
     def test_an_allow_listed_mutant_that_dies_is_reported_and_fails(self) -> None:
         _, _, mutants, _ = ms.collect(self.toy.root)
         fp = next(m for m in mutants if m.id == "R-REQ/limit-moved").fingerprint
