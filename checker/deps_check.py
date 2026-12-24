@@ -41,10 +41,12 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -839,24 +841,51 @@ class Node:
         return self.source[5:] if self.is_path else None
 
 
-_LINE_RE = re.compile(r"^(?P<name>[A-Za-z0-9_\-]+) v(?P<ver>[^\s|]+)(?P<rest>[^|]*)\|(?P<feat>.*)$")
-_GROUP_RE = re.compile(r"\(([^()]*)\)")
-_BRANCHES = ("├── ", "└── ")
+# One `cargo tree` line is `<prefix><features>|<package>|`. The features come FIRST because a feature name can never contain
+# `|` or whitespace, whereas the package text ends in the source of a path crate, which is a directory name and may contain
+# anything (`|`, `(`, `)`, ` (proc-macro)`, ` (*)`). Putting the path last makes the split at the first `|` exact. With the
+# path first, a member in `crates/a|b` or `crates/a (x)` was read as a registry crate with no source, and so was never
+# checked as a path member. The closing `|` is there because cargo appends ` (*)` itself after the format, to a package it
+# has already printed (a dev-dependency cycle shows it even with --no-dedupe): the line then ends `| (*)` and otherwise `|`,
+# so the marker cannot be mistaken for the end of a directory name.
+_TREE_FORMAT = "{f}|{p}|"
+_FEATURES_RE = re.compile(r"^(?P<feat>[^|\s]*)\|(?P<pkg>.*)$")
+# `{p}` is `name vVERSION`, then ` (proc-macro)` if the crate is one, then ` (SOURCE)` for anything that is not crates.io. The
+# marker is a fixed prefix and the source always ends the text, so neither can be confused with a directory name.
+_PKG_RE = re.compile(r"^(?P<name>[A-Za-z0-9_\-]+) v(?P<ver>[^\s|()]+)(?P<rest>.*)$")
+_PROC_MACRO_MARK = " (proc-macro)"
+# 4 columns per level: `│   ` or `    ` for each ancestor, then `├── ` or `└── `. Matched from the start of the line only, so
+# a directory name that contains `├── ` cannot be read as a branch.
+_PREFIX_RE = re.compile(r"^(?:(?:│   |    )*(?:├── |└── ))?")
+_ABS_PATH_RE = re.compile(r"^(?:/|[A-Za-z]:[\\/])")
+
+
+def _split_source(rest: str) -> tuple[bool, str | None]:
+    """Split what follows `name vVERSION` into (is proc-macro, source). Anything else is not a line cargo prints."""
+    pm = rest.startswith(_PROC_MACRO_MARK)
+    if pm:
+        rest = rest[len(_PROC_MACRO_MARK) :]
+    if rest == "":
+        return pm, None
+    if len(rest) < 4 or not rest.startswith(" (") or not rest.endswith(")"):
+        raise RuntimeError(f"unparseable package text after the version: {rest!r}")
+    return pm, rest[2:-1]
 
 
 def parse_tree(text: str) -> list[Node]:
-    """Parse ``cargo tree --prefix indent --no-dedupe --format '{p}|{f}'`` output."""
+    """Parse ``cargo tree --prefix indent --no-dedupe --format '{f}|{p}|'`` output.
+
+    The parse is injective or it raises: every line that is not a dependency-kind header must have exactly the shape above,
+    and the source of a path crate is whatever stands between ` (` and the closing `)` that ends the line, however many
+    `|`, `(` or `)` it contains. A line that does not fit (for example one cut in two by a newline in a directory name)
+    raises RuntimeError, which the caller reports as a ``cargo-tree-failed`` finding. Nothing is skipped."""
     nodes: list[Node] = []
     stack: list[Node] = []
-    for raw in text.splitlines():
+    # Not splitlines(): that also splits on \r, \x85, U+2028 and others, which are ordinary characters in a directory name.
+    for raw in text.split("\n"):
         if not raw.strip():
             stack = []
             continue
-        idx = -1
-        for b in _BRANCHES:
-            k = raw.find(b)
-            if k != -1 and (idx == -1 or k < idx):
-                idx = k
         stripped = raw.lstrip("│ ")
         if stripped.startswith("[") and stripped.rstrip().endswith("dependencies]"):
             col = len(raw) - len(stripped)
@@ -865,21 +894,24 @@ def parse_tree(text: str) -> list[Node]:
             if pdepth < len(stack):
                 stack[pdepth].current_kind = kind
             continue
-        if idx == -1:
-            depth, body = 0, raw.strip()
+        pm_ = _PREFIX_RE.match(raw)
+        depth = pm_.end() // 4
+        fm = _FEATURES_RE.match(raw[pm_.end() :])
+        pkg_text = fm.group("pkg") if fm else ""
+        if pkg_text.endswith("| (*)"):  # a package cargo has already printed; the node is the same, its children are not repeated
+            pkg_text = pkg_text[:-5]
+        elif pkg_text.endswith("|"):
+            pkg_text = pkg_text[:-1]
         else:
-            depth, body = idx // 4 + 1, raw[idx + 4 :]
-        m = _LINE_RE.match(body.strip())
-        if not m:
+            fm = None
+        m = _PKG_RE.match(pkg_text) if fm else None
+        if fm is None or m is None:
             raise RuntimeError(f"unparseable cargo tree line: {raw!r}")
-        groups = _GROUP_RE.findall(m.group("rest"))
-        proc_macro = "proc-macro" in groups
+        proc_macro, source = _split_source(m.group("rest"))
         src = None
-        for g in groups:
-            if g in ("proc-macro", "*"):
-                continue
-            src = ("path:" + g) if g.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", g) else g
-        feats = [f for f in m.group("feat").strip().split(",") if f]
+        if source is not None:
+            src = ("path:" + source) if _ABS_PATH_RE.match(source) else source
+        feats = [f for f in fm.group("feat").split(",") if f]
         stack = stack[:depth]
         parent = stack[depth - 1] if depth > 0 and len(stack) >= depth else None
         edge = "root" if parent is None else parent.current_kind
@@ -901,6 +933,33 @@ def parse_tree(text: str) -> list[Node]:
         stack.append(node)
         nodes.append(node)
     return nodes
+
+
+def verify_path_nodes(nodes: list[Node]) -> None:
+    """Every path package the tree names must be, on disk, the package the line says it is.
+
+    The parse above is exact for what cargo prints; this closes the one case it cannot see, a directory name that contains a
+    newline (cargo prints it raw, so one package becomes two lines, either of which can look like a package). A source that
+    is not a directory holding a manifest for that name and version raises CargoError, a ``cargo-tree-failed`` finding."""
+    seen: dict[str, tuple[str, str | None]] = {}
+    for n in nodes:
+        if not n.is_path:
+            continue
+        d = n.path or ""
+        if d not in seen:
+            try:
+                with open(os.path.join(d, "Cargo.toml"), "rb") as fh:
+                    pkg = tomllib.load(fh).get("package", {})
+            except _TOML_ERRORS as exc:
+                raise CargoError(f"path package {n.name} v{n.version}: no readable manifest in {d!r} ({type(exc).__name__}); refusing (fail closed)") from None
+            name = pkg.get("name") if isinstance(pkg, dict) else None
+            ver = pkg.get("version") if isinstance(pkg, dict) else None
+            seen[d] = (name if isinstance(name, str) else "", ver if isinstance(ver, str) else None)  # inherited versions are tables
+        name, ver = seen[d]
+        if name != n.name or (ver is not None and ver != n.version):
+            raise CargoError(
+                f"path package {n.name} v{n.version} at {d!r}: the manifest there is {name or '?'} v{ver or '?'}; refusing (fail closed)"
+            )
 
 
 class CargoError(Exception):
@@ -931,7 +990,7 @@ def run_cargo_tree(
         cmd.append("--no-default-features")
     if features:
         cmd += ["-F", ",".join(features)]
-    cmd += ["-e", edges, "--no-dedupe", "--prefix", "indent", "--format", "{p}|{f}", "--charset", "utf8"]
+    cmd += ["-e", edges, "--no-dedupe", "--prefix", "indent", "--format", _TREE_FORMAT, "--charset", "utf8"]
     for t in targets:
         cmd.append(f"--target={t}")
     if vendor_dir is not None:
@@ -947,7 +1006,9 @@ def run_cargo_tree(
         proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise CargoError(f"{' '.join(cmd[:6])} ... failed ({proc.returncode}): {proc.stderr.strip()[-800:]}")
-    return parse_tree(proc.stdout)
+    nodes = parse_tree(proc.stdout)
+    verify_path_nodes(nodes)
+    return nodes
 
 
 # --------------------------------------------------------------------------- lock and sources
@@ -1314,16 +1375,113 @@ def _scan_symlinks(repo: Path, rid: str) -> list[Finding]:
     return out
 
 
-def _member_files(repo: Path, rel_dir: str) -> list[str]:
+class GitError(Exception):
+    pass
+
+
+def tracked_files(repo: Path) -> list[str] | None:
+    """The paths git records for ``repo``, exactly as spelled in the index (``git ls-files -z``), relative to ``repo``.
+
+    A working tree cannot say what is tracked: on a case-insensitive filesystem (APFS, NTFS) two tracked paths that differ
+    only by case land in one file, and a walk then reports whichever spelling the owned directory has. The index is the
+    only record of both.
+
+    Returns None when ``repo`` is not in a git work tree and has no `.git` of its own (a ``git archive`` export or a
+    tarball): there are no tracked names to read and the working tree is all there is. A checkout whose index cannot be read
+    raises GitError, so that it is reported and never read as an export."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
+    env["LC_ALL"] = "C"
+    is_checkout = os.path.lexists(repo / ".git")
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "-C", str(repo), "ls-files", "-z", "--cached"],
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        if is_checkout:
+            raise GitError(f"git is not runnable ({type(exc).__name__}: {exc})") from None
+        return None
+    if proc.returncode != 0:
+        if is_checkout:
+            raise GitError(f"git ls-files failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+        return None
+    return [os.fsdecode(b) for b in proc.stdout.split(b"\0") if b]
+
+
+def _caseless_key(path: str) -> str:
+    """How a case- and normalization-insensitive filesystem compares names (Unicode caseless match: NFD of the NFD casefold)."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
+def case_variants(tracked: Iterable[str], owned_dir: str) -> list[str]:
+    """Tracked paths that are inside ``owned_dir`` on a case-insensitive filesystem but not on GitHub or on Linux.
+
+    CODEOWNERS patterns and ``first_party`` paths are compared exactly, so ``crates/Foo/build.rs`` is not owned by a rule for
+    ``/crates/foo/``; yet checked out on APFS it is written into ``crates/foo/`` and the working tree shows it there. The
+    comparison here is exact on one side and caseless on the other: a path that matches only the caseless one is returned.
+    The directory ``.`` has no variant: no tracked path starts with ``./``."""
+    d = owned_dir.strip("/")
+    kd = _caseless_key(d)
+    out = []
+    for p in tracked:
+        if p == d or p.startswith(d + "/"):
+            continue
+        kp = _caseless_key(p)
+        if kp == kd or kp.startswith(kd + "/"):
+            out.append(p)
+    return sorted(out)
+
+
+def _under(tracked: Iterable[str], rel_dir: str) -> list[str]:
+    """Tracked paths inside ``rel_dir``, compared exactly (case-sensitively)."""
+    d = rel_dir.strip("/")
+    return [p for p in tracked if d in ("", ".") or p.startswith(d + "/")]
+
+
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _scan_control_names(repo: Path, rid: str, tracked: list[str] | None) -> list[Finding]:
+    """A file or directory name with a control character (a newline above all) is a finding, wherever it is.
+
+    `cargo tree` prints a directory name raw, so a newline in one turns a single package line into two, and either can
+    be made to look like a package the checker trusts. The parse and ``verify_path_nodes`` refuse what they can see; this
+    refuses the name itself, from the working tree and from the names git tracks, so that nothing depends on a forged
+    line being caught later. Symlinked directories are listed (os.walk does not enter them)."""
+    bad: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(repo):
+        d = Path(dirpath)
+        for name in [*dirnames, *filenames]:
+            if _CONTROL_RE.search(name):
+                bad.add((d / name).relative_to(repo).as_posix())
+        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+    for p in tracked or []:
+        if _CONTROL_RE.search(p):
+            bad.add(p)
+    return [
+        Finding(
+            "unsafe-path-name",
+            rid,
+            f"{p!r}: a name with a control character (a newline, for one) can split a `cargo tree` line into two forged ones; refusing (fail closed)",
+            p,
+        )
+        for p in sorted(bad)
+    ]
+
+
+def _member_files(repo: Path, rel_dir: str, tracked: list[str] | None = None) -> list[str]:
+    """Every file of a member: what is on disk under it, plus every tracked path under it spelled exactly as git has it."""
+    out = list(_under(tracked, rel_dir)) if tracked else []
     base = repo if rel_dir in (".", "") else repo / rel_dir
     if not base.is_dir() or base.is_symlink():
-        return []
-    out = []
+        return sorted(set(out))
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
         for name in sorted(filenames):
             out.append((Path(dirpath) / name).relative_to(repo).as_posix())
-    return out
+    return sorted(set(out))
 
 
 def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list[Finding]:
@@ -1399,21 +1557,46 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
                 f.append(Finding("cargo-config", rid, f"{rel}: {what} is not allowed in a repository (DEP-1, DEP-5)"))
     # CODEOWNERS must cover every first-party member.
     rules = load_codeowners(repo)
+    try:
+        tracked = tracked_files(repo)
+    except GitError as exc:
+        tracked = None
+        f.append(Finding("git-unreadable", rid, f"{exc}; the tracked file names cannot be compared with the owned directories (fail closed)"))
+    f.extend(_scan_control_names(repo, rid, tracked))
     if rules is None:
         f.append(Finding("codeowners", rid, "no CODEOWNERS file; first-party members must be CODEOWNERS-protected (DEP-1)"))
     else:
         for rel_dir, name in sorted(root.first_party.items()):
-            if not codeowners_covers(rules, rel_dir, _member_files(repo, rel_dir)):
+            if not codeowners_covers(rules, rel_dir, _member_files(repo, rel_dir, tracked)):
                 f.append(Finding("codeowners", rid, f"first-party member {name} ({rel_dir}) is not covered by CODEOWNERS", name))
         if root.overlay_dir is not None:
             rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME
-            if not codeowners_covers(rules, rel, _member_files(repo, rel)):
+            if not codeowners_covers(rules, rel, _member_files(repo, rel, tracked)):
                 f.append(
                     Finding(
                         "codeowners",
                         rid,
                         f"the overlay {rel}/ is not covered by CODEOWNERS; a repository that anyone can edit would set its own policy (DEP-1, DEP-9)",
                         rel,
+                    )
+                )
+    # A tracked path that is inside an owned directory only when case is ignored is never owned by a rule for that directory
+    # (CODEOWNERS and the first-party list are exact), yet a case-insensitive checkout writes it there. This does not need the
+    # CODEOWNERS file, and it holds on any filesystem because it reads the index, not the working tree.
+    if tracked:
+        owned = [(rel_dir, f"first-party member {name}") for rel_dir, name in sorted(root.first_party.items())]
+        if root.overlay_dir is not None:
+            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME
+            owned.append((rel, f"the overlay {rel}/"))
+        for rel_dir, what in owned:
+            for p in case_variants(tracked, rel_dir):
+                f.append(
+                    Finding(
+                        "case-collision",
+                        rid,
+                        f"tracked path {p!r} differs only by case from {what} ({rel_dir}/): a case-insensitive checkout writes it "
+                        "into that directory, where this check would count it as covered by CODEOWNERS (DEP-1)",
+                        p,
                     )
                 )
     return f

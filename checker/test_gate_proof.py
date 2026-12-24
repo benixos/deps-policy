@@ -820,6 +820,411 @@ class GateProof(unittest.TestCase):
         self.assertIn("build-dependency on pkg-config", info.native_reasons)
 
 
+    # 23: `cargo tree` prints the directory of a path crate raw, and a directory name may contain `|`, `(`, `)` and more.
+    # A member in such a directory that is named like a Foundation crate was read as a crates.io crate and passed strict.
+    ODD_DIRS = ["a|b", "a (x)", "a) (proc-macro", "a (proc-macro)", "├── x", "a|b (c)|", "a\u2028b", "a\x85b"]
+
+    def add_member(self, rel_dir: str, name: str, version: str = "1.0.0") -> None:
+        members = ", ".join(json.dumps(m) for m in ["crates/app", rel_dir])
+        write(self.fx.repo / "Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\n')
+        write(self.fx.repo / rel_dir / "Cargo.toml", f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n')
+        write(self.fx.repo / rel_dir / "src" / "lib.rs", "// member\n")
+
+    def test_23_a_first_party_member_in_an_odd_directory_is_read_correctly(self) -> None:
+        # The control: the same directories, listed as first-party and covered by CODEOWNERS, pass strict with no finding.
+        # So the parse is right for these names, not merely refusing everything.
+        for odd in self.ODD_DIRS:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                self.add_member(rel, "weird")
+                self.fx.first_party = [("app", "crates/app"), ("weird", rel)]
+                self.fx.write_policy()
+                self.fx.lock()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_OK, out)
+                self.assertEqual(findings, [], out)
+
+    def test_23b_a_foundation_named_member_in_an_odd_directory_is_not_first_party(self) -> None:
+        # The attack: `app` already uses the registry crate alpha 1.0.0 (Foundation-listed). A second member, named alpha
+        # 1.0.0, in a directory that is NOT on the first-party list. Before the fix the `|` or `(` in its directory made
+        # the checker read it as the registry crate, and strict passed with no finding.
+        for odd in self.ODD_DIRS:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                self.add_member(rel, "alpha")
+                self.fx.lock()
+                findings = self.assertFailsClosed("path-not-first-party", rel)
+                self.assertEqual(codes(findings), {"path-not-first-party"}, findings)
+
+    def test_23c_a_directory_name_that_splits_the_line_fails_closed(self) -> None:
+        # A newline in a directory name cuts one `cargo tree` line in two; either half can look like a package. Whatever the
+        # halves look like, the run must fail and never pass.
+        for odd in ["a\nb", "a)\n|alpha v1.0.0 (/x", "a\r\nb"]:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                try:
+                    self.add_member(rel, "alpha")
+                except OSError as exc:  # a filesystem that cannot hold the name cannot be attacked with it either
+                    self.skipTest(f"cannot create {odd!r}: {exc}")
+                self.fx.lock()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertTrue(findings, out)
+
+    def test_23g_a_dev_dependency_cycle_between_members_still_parses(self) -> None:
+        # Cargo prints ` (*)` after a package it has already shown, and does so even with --no-dedupe when members form a
+        # cycle through a dev-dependency. The marker comes after our closing `|`, so it is not read as part of the directory.
+        for odd in ["helper", "a (*)", "a) (*"]:
+            with self.subTest(directory=odd):
+                rel = f"crates/{odd}"
+                members = ", ".join(json.dumps(m) for m in ["crates/app", rel])
+                write(self.fx.repo / "Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\n')
+                write(self.fx.repo / rel / "Cargo.toml", '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\napp = { path = "../app" }\n')
+                write(self.fx.repo / rel / "src" / "lib.rs", "// helper\n")
+                self.fx.app_dev["helper"] = "{ path = " + json.dumps(f"../{odd}") + " }"
+                self.fx.write_app()
+                self.fx.first_party = [("app", "crates/app"), ("helper", rel)]
+                self.fx.write_policy()
+                self.fx.lock()
+                proc = subprocess.run(
+                    ["cargo", "tree", "--manifest-path", str(self.fx.repo / "Cargo.toml"), "--workspace", "-e", "normal,build,dev", "--no-dedupe",
+                     "--locked", "--offline", "--prefix", "indent", "--format", deps_check._TREE_FORMAT, "--charset", "utf8",
+                     "--config", 'source.crates-io.replace-with="deps-check-vendored"',
+                     "--config", f'source.deps-check-vendored.directory="{self.fx.vendor.as_posix()}"'],
+                    cwd=self.base_dir(), env=self.fx.env(), capture_output=True, text=True,
+                )
+                self.assertIn("| (*)", proc.stdout, "the fixture must really make cargo print its repeat marker\n" + proc.stdout + proc.stderr)
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_OK, out)
+                self.assertEqual(findings, [], out)
+
+    def base_dir(self) -> Path:
+        return Path(self._tmp.name)
+
+    def test_23h_two_lines_forged_from_one_directory_name_are_caught_on_disk(self) -> None:
+        # The directory name closes the line early and starts a second one, and both halves are valid lines. The first even
+        # names a first-party path (`crates/app`) and a Foundation crate. Only the check that the package at that path is the
+        # package the line names (`app` is not `alpha`) stops it.
+        odd = "app)|\n|beta v1.0.0 (x"
+        rel = f"crates/{odd}"
+        try:
+            self.add_member(rel, "alpha")
+        except OSError as exc:
+            self.skipTest(f"cannot create {odd!r}: {exc}")
+        self.fx.lock()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("cargo-tree-failed", codes(findings), out)
+
+    def test_23i_a_newline_in_a_directory_name_is_refused_by_name_even_for_an_inherited_version(self) -> None:
+        # The review's fixture. The first-party `app` takes its version from the workspace (`version.workspace = true`), so
+        # the on-disk check cannot compare versions for it. An unlisted package that is also named `app`, at 0.3.0, sits in
+        # `crates/app)|\n<tail>` outside the workspace and is pulled in as a renamed path dependency. `cargo tree` prints
+        # its directory raw, so one line becomes two, both of which parse, and the first (`app v0.3.0` at crates/app, the
+        # real member, whose inherited version is not compared) passes the manifest check. Other checks fail this run too (the static scan, an ambiguous `-p app`);
+        # the point is that the NAME is refused by its own finding, so nothing depends on those.
+        repo_abs = self.fx.repo.resolve().as_posix()
+        for label, tail in {
+            "a fake registry source": "|zed v1.0.0 (registry+https://example.invalid/index",
+            "a fake path to crates/app": f"|app v0.2.0 ({repo_abs}/crates/app",
+            "a fake proc-macro": f"|app v0.2.0 (proc-macro) ({repo_abs}/crates/app",
+        }.items():
+            with self.subTest(tail=label):
+                odd = f"app)|\n{tail}"
+                write(self.fx.repo / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["crates/app"]\nexclude = [' + json.dumps(f"crates/{odd}") + ']\n\n[workspace.package]\nversion = "0.2.0"\n')
+                self.fx.app_deps["evil"] = '{ package = "app", path = ' + json.dumps(f"../{odd}") + " }"
+                self.fx.write_app()
+                manifest = self.fx.app_manifest
+                manifest.write_text(manifest.read_text().replace('version = "0.1.0"', "version.workspace = true"))
+                try:
+                    write(self.fx.repo / "crates" / odd / "Cargo.toml", '[package]\nname = "app"\nversion = "0.3.0"\nedition = "2021"\n')
+                    write(self.fx.repo / "crates" / odd / "src" / "lib.rs", "// forged\n")
+                except OSError as exc:
+                    self.skipTest(f"cannot create {odd!r}: {exc}")
+                self.fx.lock()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertIn("unsafe-path-name", codes(findings), out)
+                shutil.rmtree(self.fx.repo / "crates" / odd)
+
+    def test_23j_names_with_control_characters_are_found_on_disk_and_in_the_index(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            for name in ["ok dir", "caf\u00e9", "a\u2028b", "a\x85b", "├── x"]:  # not control characters
+                write(repo / name / "f.txt", "x\n")
+            self.assertEqual(deps_check._scan_control_names(repo, "r", None), [])
+            for bad in ["a\nb", "a\rb", "a\tb", "a\x1fb", "a\x7fb"]:
+                with self.subTest(name=bad):
+                    try:
+                        write(repo / "d" / bad / "f.txt", "x\n")
+                    except OSError as exc:
+                        self.skipTest(f"cannot create {bad!r}: {exc}")
+                    (found,) = deps_check._scan_control_names(repo, "r", None)
+                    self.assertEqual((found.code, found.crate), ("unsafe-path-name", f"d/{bad}"))
+                    shutil.rmtree(repo / "d")
+            write(repo / "plain" / "f\ng.txt", "x\n")  # a file name, not only a directory name
+            self.assertEqual([f.crate for f in deps_check._scan_control_names(repo, "r", None)], ["plain/f\ng.txt"])
+            shutil.rmtree(repo / "plain")
+            # A name only the index has (nothing on disk), and a file name, are found too; an ordinary index is not.
+            self.assertEqual([f.crate for f in deps_check._scan_control_names(repo, "r", ["a/b", "a/b\nc.rs"])], ["a/b\nc.rs"])
+            self.assertEqual(deps_check._scan_control_names(repo, "r", ["a/b", "c/d.rs"]), [])
+
+    def test_23d_parse_tree_reads_the_source_of_a_path_crate_exactly(self) -> None:
+        parse = deps_check.parse_tree
+        for src in ["/r/crates/a|b", "/r/crates/a (x)", "/r/crates/a)", "/r/crates/a) (proc-macro", "/r/crates/├── x", "/r/(((", "/r/a (*)", "C:\\r\\a|b"]:
+            with self.subTest(source=src):
+                (n,) = parse(f"default,std|alpha v1.0.0 ({src})|")
+                self.assertTrue(n.is_path)
+                self.assertEqual(n.path, src)
+                self.assertFalse(n.proc_macro)
+                self.assertEqual((n.name, n.version, n.features, n.depth), ("alpha", "1.0.0", ["default", "std"], 0))
+        # `(proc-macro)` is cargo's marker only where cargo puts it: before the source. At the end it is part of the directory.
+        (n,) = parse("|m v1.0.0 (proc-macro) (/r/m)|")
+        self.assertEqual((n.proc_macro, n.path), (True, "/r/m"))
+        (n,) = parse("|m v1.0.0 (/r/m) (proc-macro)|")
+        self.assertEqual((n.proc_macro, n.path), (False, "/r/m) (proc-macro"))
+        (n,) = parse("|m v1.0.0 (proc-macro) (/r/m) (proc-macro)|")
+        self.assertEqual((n.proc_macro, n.path), (True, "/r/m) (proc-macro"))
+        # `(*)` is cargo's marker for a package it has already printed, and it comes after the closing `|`; inside the
+        # directory name it is just text, so the two cannot be confused.
+        (n,) = parse("|m v1.0.0 (/r/m)| (*)")
+        self.assertEqual(n.path, "/r/m")
+        (n,) = parse("|m v1.0.0 (/r/m) (*)|")
+        self.assertEqual(n.path, "/r/m) (*")
+        (n,) = parse("|m v1.0.0 (/r/m) (*)| (*)")
+        self.assertEqual(n.path, "/r/m) (*")
+        # Depth comes from the start of the line only: a `├── ` inside a directory name is not a branch.
+        a, b = parse("|app v0.1.0 (/r/app)|\n└── |alpha v1.0.0 (/r/├── x)|")
+        self.assertEqual((a.depth, b.depth, b.parent, b.path), (0, 1, a, "/r/├── x"))
+        # No source: a crates.io crate. A git or registry source that is not a path is kept as written.
+        (n,) = parse("|alpha v1.0.0|")
+        self.assertIsNone(n.source)
+        (n,) = parse("|alpha v1.0.0 (https://example.invalid/x#abc)|")
+        self.assertEqual((n.is_path, n.source), (False, "https://example.invalid/x#abc"))
+
+    def test_23e_parse_tree_raises_on_a_line_it_cannot_read(self) -> None:
+        # Never skipped: every one of these raises, which `analyse_root` reports as `cargo-tree-failed`.
+        for bad in [
+            "|alpha v1.0.0 (/r/a",  # a directory name cut by a newline: no closing `|`
+            "|alpha v1.0.0 (/r/a)",  # no closing `|`
+            "|alpha v1.0.0 (/r/a|",  # the closing `|` is there but the source is not closed
+            "alpha v1.0.0 (/r/a)|",  # the old layout, with the path first
+            "|alpha v1.0.0 extra|",
+            "|alpha v1.0.0 xyz)|",  # closed but never opened
+            "|alpha v1.0.0(/r/a)|",  # no space before the source
+            "|alpha v1.0.0 ()|",
+            "|alpha v1.0.0 (proc-macro|",
+            "alpha v1.0.0|",  # no separator
+            "a b|alpha v1.0.0|",  # whitespace in the features
+            "|alpha|",
+            "|alpha v1.0.0 (/r/a)|\n|forged",
+            "|m v1.0.0 (/r/m)x (*)",  # a repeat marker with no closing `|` before it: not cargo's, and not a source that ends in `(*)`
+            "|m v1.0.0 (/r/m) (*)",
+        ]:
+            with self.subTest(line=bad):
+                with self.assertRaises(RuntimeError):
+                    deps_check.parse_tree(bad)
+
+    def test_23f_a_path_package_must_be_the_package_on_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "a|b"
+            write(d / "Cargo.toml", '[package]\nname = "alpha"\nversion = "1.0.0"\n')
+            write(Path(td) / "inherit" / "Cargo.toml", '[package]\nname = "alpha"\nversion.workspace = true\n')
+
+            def nodes(path: Path, name: str = "alpha", ver: str = "1.0.0") -> list:
+                return deps_check.parse_tree(f"|{name} v{ver} ({path})|")
+
+            deps_check.verify_path_nodes(nodes(d))
+            deps_check.verify_path_nodes(nodes(Path(td) / "inherit"))  # an inherited version is a table, so it is not compared
+            deps_check.verify_path_nodes([n for n in deps_check.parse_tree("|alpha v1.0.0|")])  # a registry crate has no path
+            for label, bad in {
+                "another name": nodes(d, "beta"),
+                "another version": nodes(d, "alpha", "2.0.0"),
+                "no such directory": nodes(Path(td) / "missing"),
+                "no manifest": nodes(Path(td)),
+            }.items():
+                with self.subTest(case=label):
+                    with self.assertRaises(deps_check.CargoError):
+                        deps_check.verify_path_nodes(bad)
+            write(Path(td) / "broken" / "Cargo.toml", "[package\n")
+            with self.assertRaises(deps_check.CargoError):
+                deps_check.verify_path_nodes(nodes(Path(td) / "broken"))
+
+
+def _case_insensitive_filesystem(where: Path) -> bool:
+    probe = Path(tempfile.mkdtemp(prefix="CaseProbe-", dir=where))
+    try:
+        return (probe.parent / probe.name.lower()).exists()
+    finally:
+        probe.rmdir()
+
+
+@unittest.skipIf(shutil.which("cargo") is None or shutil.which("git") is None, "cargo and git are required")
+class CaseCollisionProof(unittest.TestCase):
+    """F2: a tracked path that differs only by case from an owned directory.
+
+    CODEOWNERS and the first-party list are compared exactly (GitHub is case-sensitive), but on a case-insensitive checkout
+    `crates/App/build.rs` is written into `crates/app/`, and a walk of the working tree reports it there, owned. The checker
+    reads the names git records instead. The collision is built with index entries, so it needs no particular filesystem."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-case-")
+        self.base = Path(self._tmp.name)
+        self.fx = Fixture(self.base)
+        # Owned by exact path, not by `*`: the control depends on the rule for crates/app/ really covering the member.
+        write(self.fx.repo / ".github" / "CODEOWNERS", "/crates/app/ @fixture-owner\n")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def track(self, repo: Path, *extra: str) -> None:
+        """git init and add the working tree, then add each ``extra`` path to the index only (no file is written)."""
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "add", "-A")
+        for path in extra:
+            blob = subprocess.run(
+                ["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input="fn main() {}\n", capture_output=True, text=True, check=True
+            ).stdout.strip()
+            _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+
+    def test_c1_control_a_git_checkout_with_no_variant_passes_strict(self) -> None:
+        self.track(self.fx.repo)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        # The same tree with an unrelated tracked file and a file whose name only starts like the owned directory.
+        self.track(self.fx.repo, "crates/app-extra/build.rs", "crates/application/x.rs", "Crates2/app/y.rs")
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+
+    def test_c2_a_tracked_path_that_differs_only_by_case_from_an_owned_directory_is_a_finding(self) -> None:
+        for variant in ["crates/App/build.rs", "crates/APP/src/lib.rs", "Crates/app/build.rs", "crates/App"]:
+            with self.subTest(tracked=variant):
+                shutil.rmtree(self.fx.repo / ".git", ignore_errors=True)
+                self.track(self.fx.repo, variant)
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertEqual(codes(findings), {"case-collision"}, out)
+                (f,) = findings
+                self.assertIn(variant, f["message"])
+                self.assertEqual(f["crate"], variant)
+                # Advisory reports it without blocking, as for every other finding.
+                rc, findings, out = self.fx.check("advisory")
+                self.assertEqual(rc, deps_check.EXIT_OK, out)
+                self.assertIn("case-collision", codes(findings))
+
+    def test_c3_a_checkout_whose_index_cannot_be_read_is_a_finding_not_an_export(self) -> None:
+        # `.git` exists, so this is a checkout; if git cannot read it, "no tracked names" would be a pass for the wrong reason.
+        (self.fx.repo / ".git").mkdir()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"git-unreadable"}, out)
+
+    def test_c4_a_real_case_insensitive_checkout_cannot_hide_the_variant(self) -> None:
+        # The bug as it happened: commit both spellings, clone, and let the filesystem merge the two directories.
+        if not _case_insensitive_filesystem(self.base):
+            self.skipTest("this filesystem is case-sensitive, so the checkout does not merge crates/App into crates/app; the index-based tests above cover the same rule")
+        self.track(self.fx.repo, "crates/App/build.rs")
+        _git(self.fx.repo, "commit", "-q", "-m", "fixture")
+        clone = self.base / "clone"
+        _git(self.base, "clone", "-q", "--no-hardlinks", str(self.fx.repo), str(clone))
+        self.assertTrue((clone / "crates" / "app" / "build.rs").exists())  # it landed in the owned directory
+        self.fx.repo = clone
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"case-collision"}, out)
+
+    def test_c5_the_overlay_directory_is_owned_exactly_too(self) -> None:
+        # An overlay's own policy files are the most valuable thing a variant could land in.
+        (self.base / "ov").mkdir()
+        ov = OverlayFixture(self.base / "ov")
+        write(ov.repo / ".github" / "CODEOWNERS", "/crates/ @fixture-owner\n/deps/ @fixture-owner\n")
+        self.track(ov.repo)
+        rc, findings, out = ov.check("strict")
+        self.assertEqual((rc, findings), (deps_check.EXIT_OK, []), out)
+        shutil.rmtree(ov.repo / ".git")
+        self.track(ov.repo, "Deps/budgets.toml")
+        rc, findings, out = ov.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"case-collision"}, out)
+        self.assertIn("overlay deps/", findings[0]["message"])
+
+    # -- the comparison on its own, on any filesystem
+    def test_c6_case_variants(self) -> None:
+        cv = deps_check.case_variants
+        tracked = [
+            "crates/foo/Cargo.toml",  # the owned spelling: not a variant
+            "crates/foo/src/lib.rs",
+            "crates/Foo/build.rs",
+            "crates/FOO/Cargo.toml",
+            "Crates/foo/x.rs",
+            "crates/foo-extra/a.rs",  # a longer name, not the directory
+            "crates/foobar/a.rs",
+            "crates/fo/a.rs",
+            "other/foo/a.rs",
+        ]
+        self.assertEqual(cv(tracked, "crates/foo"), ["Crates/foo/x.rs", "crates/FOO/Cargo.toml", "crates/Foo/build.rs"])
+        self.assertEqual(cv(tracked, "crates/foo/"), cv(tracked, "crates/foo"))
+        self.assertEqual(cv(["crates/FOO"], "crates/foo"), ["crates/FOO"])  # a file named like the directory
+        self.assertEqual(cv(["crates/foo"], "crates/foo"), [])
+        for whole_repo in (".", "", "/"):
+            self.assertEqual(cv(tracked, whole_repo), [])
+        self.assertEqual(cv([], "crates/foo"), [])
+
+    def test_c7_case_variants_ignores_unicode_form_and_case_folding_too(self) -> None:
+        # APFS keeps the spelling but matches names regardless of normalization form, and case-folds beyond ASCII.
+        cv = deps_check.case_variants
+        nfc, nfd = "café", "café"
+        self.assertNotEqual(nfc, nfd)
+        self.assertEqual(cv([f"crates/{nfd}/x.rs"], f"crates/{nfc}"), [f"crates/{nfd}/x.rs"])
+        self.assertEqual(cv([f"crates/{nfc}/x.rs"], f"crates/{nfc}"), [])
+        self.assertEqual(cv(["crates/STRASSE/x.rs"], "crates/straße"), ["crates/STRASSE/x.rs"])
+        self.assertEqual(cv(["crates/İx/a.rs"], "crates/i̇x"), ["crates/İx/a.rs"])
+
+    def test_c8_tracked_files_are_the_names_git_records(self) -> None:
+        repo = self.base / "tracked"
+        write(repo / "a.txt", "x\n")
+        write(repo / "dir with space" / "b.txt", "x\n")
+        write(repo / "café.txt", "x\n")
+        try:
+            write(repo / "new\nline.txt", "x\n")
+        except OSError:
+            pass
+        self.track(repo, "Dir/Upper.txt")
+        got = deps_check.tracked_files(repo)
+        self.assertIn("Dir/Upper.txt", got)  # an index entry with no file on disk
+        self.assertIn("dir with space/b.txt", got)
+        self.assertIn("café.txt", got)
+        self.assertEqual(got, sorted(got))  # git's own order; nothing dropped or duplicated
+        self.assertEqual(len(got), len(set(got)))
+        if (repo / "new\nline.txt").exists():
+            self.assertIn("new\nline.txt", got)  # NUL-separated, so a newline in a name does not split it
+        # An export (no .git, no repository above it): no tracked names, which is None and not an empty list.
+        export = self.base / "export"
+        write(export / "a.txt", "x\n")
+        self.assertIsNone(deps_check.tracked_files(export))
+
+    def test_c10_git_that_cannot_run_is_an_error_in_a_checkout_and_nothing_in_an_export(self) -> None:
+        from unittest import mock
+
+        checkout, export = self.base / "co", self.base / "ex"
+        (checkout / ".git").mkdir(parents=True)
+        export.mkdir()
+        with mock.patch.object(deps_check.subprocess, "run", side_effect=FileNotFoundError("git")):
+            with self.assertRaises(deps_check.GitError):
+                deps_check.tracked_files(checkout)
+            self.assertIsNone(deps_check.tracked_files(export))
+
+    def test_c9_member_files_include_tracked_names_spelled_as_git_has_them(self) -> None:
+        self.track(self.fx.repo, "crates/app/generated.rs", "crates/App/other.rs")
+        tracked = deps_check.tracked_files(self.fx.repo)
+        files = deps_check._member_files(self.fx.repo, "crates/app", tracked)
+        self.assertIn("crates/app/generated.rs", files)  # tracked, not on disk
+        self.assertIn("crates/app/Cargo.toml", files)  # on disk and tracked, once
+        self.assertEqual(len(files), len(set(files)))
+        self.assertFalse([f for f in files if f.startswith("crates/App/")], files)  # the variant is not the owned directory's file
+
+
 class OverlayFixture(Fixture):
     """The same synthetic repo, but its root and budget come from its OWN deps/ overlay .
 
@@ -1825,15 +2230,15 @@ class Units(unittest.TestCase):
     def test_parse_tree_scopes(self) -> None:
         text = "\n".join(
             [
-                "app v0.1.0 (/r/crates/app)|",
-                "├── alpha v1.0.0|",
-                "│   └── gamma v1.0.0|",
-                "└── macro-a v1.0.0 (proc-macro)|",
-                "    └── syn v2.0.0|",
+                "|app v0.1.0 (/r/crates/app)|",
+                "├── |alpha v1.0.0|",
+                "│   └── |gamma v1.0.0|",
+                "└── |macro-a v1.0.0 (proc-macro)|",
+                "    └── |syn v2.0.0|",
                 "[build-dependencies]",
-                "└── cc v1.0.0|",
+                "└── |cc v1.0.0|",
                 "[dev-dependencies]",
-                "└── devonly v1.0.0|",
+                "└── |devonly v1.0.0|",
             ]
         )
         nodes = {n.name: n for n in deps_check.parse_tree(text)}
