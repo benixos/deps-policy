@@ -29,7 +29,9 @@ import datetime as _dt
 import difflib
 import fnmatch
 import hashlib
+import http.client
 import json
+import math
 import os
 import posixpath
 import re
@@ -2276,6 +2278,10 @@ def _owner_list_request(base: str, name: str, endpoint: str, key: str, timeout: 
             if exc.code == 429 or exc.code >= 500:
                 continue  # a busy or failing registry is retried, then fails closed
             raise RuntimeError(last) from None
+        except http.client.HTTPException as exc:
+            # Not an HTTP answer at all (BadStatusLine, IncompleteRead, ...): urllib lets these through unwrapped.
+            last = f"malformed HTTP answer ({type(exc).__name__})"
+            continue
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             last = f"unreachable ({type(exc).__name__})"
             continue
@@ -2330,8 +2336,8 @@ def cmd_check_first_party(policy: Policy, args) -> int:
             "check-first-party asks crates.io who owns each listed crate; pass --online. Every other command is offline"
         )
     base = _api_base(args.api_base)
-    if not (args.timeout > 0 and args.retries >= 0 and args.delay >= 0):
-        raise PolicyError("--timeout must be positive, --retries and --delay must not be negative")
+    if not (math.isfinite(args.timeout) and math.isfinite(args.delay) and args.timeout > 0 and args.retries >= 0 and args.delay >= 0):
+        raise PolicyError("--timeout must be positive, --retries and --delay must not be negative, and neither may be inf or nan")
     crates = sorted(policy.first_party_crates.values(), key=lambda c: c.name)
     if not crates:
         raise PolicyError(f"{FIRST_PARTY_FILE} lists no crates; nothing to verify")

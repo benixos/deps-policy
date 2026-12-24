@@ -2665,11 +2665,15 @@ class FirstPartyOnline(unittest.TestCase):
         proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9")
         self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
         (self.policy / "first_party.toml").write_text(first_party_toml(self.NAMES))
-        for flag, value in (("--timeout", "0"), ("--timeout", "-1"), ("--retries", "-1"), ("--delay", "-1")):
+        for flag, value in (
+            ("--timeout", "0"), ("--timeout", "-1"), ("--retries", "-1"), ("--delay", "-1"),
+            ("--delay", "inf"), ("--delay", "-inf"), ("--delay", "nan"), ("--timeout", "inf"), ("--timeout", "nan"),
+        ):
             with self.subTest(flag, value=value):
-                proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9", flag, value)
+                proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9", f"{flag}={value}")
                 self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
                 self.assertIn("must", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
 
     def test_on_11_names_reach_the_url_as_one_path_segment(self) -> None:
         self.assertEqual(deps_check._api_base("http://127.0.0.1:1"), "http://127.0.0.1:1")
@@ -2781,6 +2785,32 @@ class FirstPartyOnline(unittest.TestCase):
                 self.assertIn("FAIL crate-b", proc.stdout)
                 self.assertIn("ok   crate-c", proc.stdout)
                 self.assertNotIn("Traceback", proc.stderr)
+
+    def test_on_18_an_answer_that_is_not_http_is_a_failure_for_that_crate_only(self) -> None:
+        not_http = (b"this is not an HTTP status line\r\n\r\n")
+        bad_chunk = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\n"  # IncompleteRead, raised from resp.read()
+        for label, raw in (("garbage", not_http), ("a broken chunked body", bad_chunk), ("nothing", b"")):
+            for which in ("owner_team", "owner_user"):
+                with self.subTest(label, which=which):
+                    answers, users = self.owned(*self.NAMES), {}
+                    (answers if which == "owner_team" else users)["crate-b"] = ("raw", raw, {})
+                    with _OwnerApi(answers, users=users) as api:
+                        proc = self.online(api)
+                    self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                    self.assertNotIn("Traceback", proc.stderr)
+                    self.assertRegex(proc.stdout, r"FAIL crate-b: (malformed HTTP answer \(\w+\)|unreachable \(\w+\))")
+                    self.assertIn("ok   crate-a", proc.stdout)  # the crates after it are still checked
+                    self.assertIn("ok   crate-c", proc.stdout)
+                    self.assertIn("3 crate(s) checked, 1 failed", proc.stdout)
+        with _OwnerApi({**self.owned(*self.NAMES), "crate-b": ("raw", not_http, {})}) as api:
+            proc = self.online(api)
+        self.assertIn("FAIL crate-b: malformed HTTP answer (BadStatusLine)", proc.stdout)
+        # It is retried like any other failing answer: garbage once, then a good answer, passes with one retry.
+        answers = self.owned(*self.NAMES)
+        answers["crate-b"] = [("raw", not_http, {}), (200, {"teams": [_team()]}, {})]
+        with _OwnerApi(answers) as api:
+            proc = self.online(api, "--retries", "1")
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
 
     def test_on_17_each_crate_costs_two_requests_at_least_a_delay_apart(self) -> None:
         stamps: list[float] = []
