@@ -81,7 +81,7 @@ id = "FIRST-PARTY"
 title = "the studio's published crates: exact names, crates.io release with a lock checksum, owner team"
 required = true
 codes = ["first-party-source"]
-functions = ["_parse_first_party", "cmd_check_first_party", "_api_base"]
+functions = ["_parse_first_party", "_owner_list", "_owner_problems", "cmd_check_first_party", "_api_base"]
 
 [[rule]]
 id = "OVERLAY"

@@ -1972,30 +1972,6 @@ old = "fpc = policy.first_party_crates.get(info.name)\n    if fpc is not None:"
 new = "fpc = None\n    if fpc is not None:"
 
 [[mutant]]
-id = "FIRST-PARTY/crate-name-65"
-rule = "FIRST-PARTY"
-old = "_CRATE_NAME_RE = re.compile(r\"[a-z][a-z0-9_-]{0,63}\")"
-new = "_CRATE_NAME_RE = re.compile(r\"[a-z][a-z0-9_-]{0,64}\")"
-
-[[mutant]]
-id = "FIRST-PARTY/crate-name-63"
-rule = "FIRST-PARTY"
-old = "_CRATE_NAME_RE = re.compile(r\"[a-z][a-z0-9_-]{0,63}\")"
-new = "_CRATE_NAME_RE = re.compile(r\"[a-z][a-z0-9_-]{0,62}\")"
-
-[[mutant]]
-id = "FIRST-PARTY/crate-name-may-start-with-digit"
-rule = "FIRST-PARTY"
-old = "_CRATE_NAME_RE = re.compile(r\"[a-z][a-z0-9_-]{0,63}\")"
-new = "_CRATE_NAME_RE = re.compile(r\"[a-z0-9][a-z0-9_-]{0,63}\")"
-
-[[mutant]]
-id = "FIRST-PARTY/crate-name-glob-allowed"
-rule = "FIRST-PARTY"
-old = "_CRATE_NAME_RE = re.compile(r\"[a-z][a-z0-9_-]{0,63}\")"
-new = "_CRATE_NAME_RE = re.compile(r\"[a-z][a-z0-9_*?-]{0,63}\")"
-
-[[mutant]]
 id = "FIRST-PARTY/crate-name-matched-not-fullmatched"
 rule = "FIRST-PARTY"
 old = "if not _CRATE_NAME_RE.fullmatch(name):"
@@ -2048,12 +2024,6 @@ id = "FIRST-PARTY/first-party-list-optional-checked-late"
 rule = "FIRST-PARTY"
 old = "if os.path.lexists(policy_dir / FIRST_PARTY_FILE):"
 new = "if (policy_dir / FIRST_PARTY_FILE).is_file():"
-
-[[mutant]]
-id = "FIRST-PARTY/first-party-file-optional-ignored"
-rule = "FIRST-PARTY"
-old = "first_party_crates = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))"
-new = "first_party_crates = {}"
 
 [[mutant]]
 id = "FIRST-PARTY/first-party-in-deny-list-by-version"
@@ -2116,36 +2086,6 @@ old = "except (ValueError, RecursionError):"
 new = "except ValueError:"
 
 [[mutant]]
-id = "FIRST-PARTY/online-teams-shape-list-only"
-rule = "FIRST-PARTY"
-old = "if not isinstance(teams, list) or not all(isinstance(t, dict) for t in teams):"
-new = "if not isinstance(teams, list):"
-
-[[mutant]]
-id = "FIRST-PARTY/online-teams-shape-items-only"
-rule = "FIRST-PARTY"
-old = "if not isinstance(teams, list) or not all(isinstance(t, dict) for t in teams):"
-new = "if not all(isinstance(t, dict) for t in teams):"
-
-[[mutant]]
-id = "FIRST-PARTY/online-doc-not-a-dict"
-rule = "FIRST-PARTY"
-old = "teams = doc.get(\"teams\") if isinstance(doc, dict) else None"
-new = "teams = doc.get(\"teams\")"
-
-[[mutant]]
-id = "FIRST-PARTY/online-any-owner-login"
-rule = "FIRST-PARTY"
-old = "if any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
-new = "if any(t.get(\"kind\") == \"team\" for t in teams):"
-
-[[mutant]]
-id = "FIRST-PARTY/online-kind-not-checked"
-rule = "FIRST-PARTY"
-old = "if any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
-new = "if any(t.get(\"login\") == c.owner_team for t in teams):"
-
-[[mutant]]
 id = "FIRST-PARTY/online-login-substring"
 rule = "FIRST-PARTY"
 old = "t.get(\"login\") == c.owner_team and"
@@ -2162,12 +2102,6 @@ id = "FIRST-PARTY/online-failures-uncounted"
 rule = "FIRST-PARTY"
 old = "            failed += 1\n            continue"
 new = "            continue"
-
-[[mutant]]
-id = "FIRST-PARTY/online-wrong-team-uncounted"
-rule = "FIRST-PARTY"
-old = "            print(f\"FAIL {c.name}: not owned by {c.owner_team} (teams: {', '.join(owners)})\")\n            failed += 1"
-new = "            print(f\"FAIL {c.name}: not owned by {c.owner_team} (teams: {', '.join(owners)})\")"
 
 [[mutant]]
 id = "FIRST-PARTY/online-redirects-followed"
@@ -2228,24 +2162,6 @@ id = "FIRST-PARTY/online-url-without-host"
 rule = "FIRST-PARTY"
 old = "if not u.hostname or u.username or u.password or u.query or u.fragment:"
 new = "if u.username or u.password or u.query or u.fragment:"
-
-[[mutant]]
-id = "FIRST-PARTY/online-timeout-zero-allowed"
-rule = "FIRST-PARTY"
-old = "if not (args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
-new = "if not (args.timeout >= 0 and args.retries >= 0 and args.delay >= 0):"
-
-[[mutant]]
-id = "FIRST-PARTY/online-retries-negative-allowed"
-rule = "FIRST-PARTY"
-old = "if not (args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
-new = "if not (args.timeout > 0 and args.retries >= -1 and args.delay >= 0):"
-
-[[mutant]]
-id = "FIRST-PARTY/online-delay-negative-allowed"
-rule = "FIRST-PARTY"
-old = "if not (args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
-new = "if not (args.timeout > 0 and args.retries >= 0 and args.delay >= -1):"
 
 [[mutant]]
 id = "FIRST-PARTY/online-retries-off-by-one"
@@ -2962,12 +2878,6 @@ old = "public_roots = dict(roots)  # public skip"
 new = "public_roots = {}  # public skip"
 
 [[mutant]]
-id = "POLICY/first-party-doc-key"
-rule = "POLICY"
-old = "_only(doc, {\"schema\", \"crate\"}, FIRST_PARTY_FILE)"
-new = "_only(doc, {\"schema\", \"crate\", \"x\"}, FIRST_PARTY_FILE)"
-
-[[mutant]]
 id = "POLICY/first-party-entry-key"
 rule = "POLICY"
 old = "_only(c, {\"name\", \"repo\", \"owner_team\"}, where)"
@@ -3236,3 +3146,411 @@ id = "CLI/root-id-unknown-accepted"
 rule = "CLI"
 old = "if args.root not in policy.roots:\n            raise"
 new = "if False:\n            raise"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-65-chars"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,63}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-63-chars"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-may-start-with-digit"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-glob-allowed"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_*?-]{0,62}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-may-end-with-dash"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9_-])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-one-letter-refused"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-file-optional-ignored"
+rule = "FIRST-PARTY"
+old = "first_party_crates, first_party_owners = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))"
+new = "first_party_crates, first_party_owners = {}, None"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-never-loaded"
+rule = "FIRST-PARTY"
+old = "first_party_crates, first_party_owners = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))"
+new = "first_party_crates, first_party_owners = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))[0], None"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-teams-from-users"
+rule = "FIRST-PARTY"
+old = "teams=_owner_list(doc, \"allowed_owner_teams\", _OWNER_TEAM_RE, \"team login (github:<org>:<team>)\"),"
+new = "teams=_owner_list(doc, \"allowed_owner_users\", _OWNER_USER_RE, \"team login (github:<org>:<team>)\"),"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-users-from-teams"
+rule = "FIRST-PARTY"
+old = "users=_owner_list(doc, \"allowed_owner_users\", _OWNER_USER_RE, \"user login\"),"
+new = "users=_owner_list(doc, \"allowed_owner_teams\", _OWNER_USER_RE, \"user login\"),"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-key-optional"
+rule = "FIRST-PARTY"
+old = "    if key not in doc:\n        raise PolicyError(f\"{where}: missing;"
+new = "    if key not in doc and False:\n        raise PolicyError(f\"{where}: missing;"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-items-unchecked"
+rule = "FIRST-PARTY"
+old = "if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):"
+new = "if not isinstance(raw, list):"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-list-unchecked"
+rule = "FIRST-PARTY"
+old = "if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):"
+new = "if not all(isinstance(x, str) for x in raw):"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-login-matched-not-fullmatched"
+rule = "FIRST-PARTY"
+old = "if not shape.fullmatch(login):"
+new = "if not shape.match(login):"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-duplicates-allowed"
+rule = "FIRST-PARTY"
+old = "        if login in seen:\n            raise"
+new = "        if False:\n            raise"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-returns-a-copy-of-nothing"
+rule = "FIRST-PARTY"
+old = "    return tuple(raw)"
+new = "    return tuple(raw[:1])"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-39-chars-org"
+rule = "FIRST-PARTY"
+old = "[a-z0-9][a-z0-9-]{0,38}:"
+new = "[a-z0-9][a-z0-9-]{0,39}:"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-team-65"
+rule = "FIRST-PARTY"
+old = "[a-z0-9][a-z0-9_-]{0,63}\")"
+new = "[a-z0-9][a-z0-9_-]{0,64}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-uppercase"
+rule = "FIRST-PARTY"
+old = "r\"github:[a-z0-9]"
+new = "r\"github:[a-zA-Z0-9]"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-other-provider"
+rule = "FIRST-PARTY"
+old = "r\"github:[a-z0-9]"
+new = "r\"[a-z]+:[a-z0-9]"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-team-part-starts-with-dash"
+rule = "FIRST-PARTY"
+old = "[a-z0-9][a-z0-9_-]{0,63}\")"
+new = "[a-z0-9_-]{0,63}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-user-login-39-chars"
+rule = "FIRST-PARTY"
+old = "(?:[a-z0-9-]{0,37}[a-z0-9])?"
+new = "(?:[a-z0-9-]{0,38}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-user-login-ends-with-dash"
+rule = "FIRST-PARTY"
+old = "(?:[a-z0-9-]{0,37}[a-z0-9])?"
+new = "(?:[a-z0-9-]{0,37}[a-z0-9-])?"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-user-login-may-be-empty"
+rule = "FIRST-PARTY"
+old = "_OWNER_USER_RE = re.compile(r\"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\")"
+new = "_OWNER_USER_RE = re.compile(r\"(?:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)?\")"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-must-be-allowlisted"
+rule = "FIRST-PARTY"
+old = "        if team not in owners.teams:\n            raise"
+new = "        if False:\n            raise"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-checked-against-users"
+rule = "FIRST-PARTY"
+old = "if team not in owners.teams:"
+new = "if team not in owners.users:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-prefix"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or not any(login.startswith(a) for a in allowed):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-substring"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or not any(a in login for a in allowed):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-suffix"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or not any(login.endswith(a) for a in allowed):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-stripped"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or login.strip() not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-lowercased"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or login.lower() not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-not-a-string-passes"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif isinstance(login, str) and login not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-kind-unchecked"
+rule = "FIRST-PARTY"
+old = "if o.get(\"kind\") != kind:"
+new = "if False:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-kind-prefix"
+rule = "FIRST-PARTY"
+old = "if o.get(\"kind\") != kind:"
+new = "if not str(o.get(\"kind\")).startswith(kind):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-kind-both-checked-as-elif"
+rule = "FIRST-PARTY"
+old = "        elif not isinstance(login, str) or login not in allowed:"
+new = "        if not isinstance(login, str) or login not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-problem-login-shown-without-type"
+rule = "FIRST-PARTY"
+old = "shown = login if isinstance(login, str) else \"<no login>\""
+new = "shown = str(login)"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-must-be-among-the-owners"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if False:"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-login-only"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(t.get(\"login\") == c.owner_team for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-kind-only"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(t.get(\"kind\") == \"team\" for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-by-prefix"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(str(t.get(\"login\")).startswith(c.owner_team) and t.get(\"kind\") == \"team\" for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-by-substring"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(c.owner_team in str(t.get(\"login\")) and t.get(\"kind\") == \"team\" for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-problem-not-first"
+rule = "FIRST-PARTY"
+old = "problems.insert(0, f\"not owned by {c.owner_team}\")"
+new = "problems.append(f\"not owned by {c.owner_team}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/user-problems-dropped"
+rule = "FIRST-PARTY"
+old = "problems += user_problems"
+new = "pass"
+
+[[mutant]]
+id = "FIRST-PARTY/team-problems-dropped"
+rule = "FIRST-PARTY"
+old = "team_logins, problems = _owner_problems(teams, \"team\", allow.teams)"
+new = "team_logins, problems = _owner_problems(teams, \"team\", allow.teams)[0], []"
+
+[[mutant]]
+id = "FIRST-PARTY/users-checked-against-teams"
+rule = "FIRST-PARTY"
+old = "user_logins, user_problems = _owner_problems(users, \"user\", allow.users)"
+new = "user_logins, user_problems = _owner_problems(users, \"user\", allow.teams)"
+
+[[mutant]]
+id = "FIRST-PARTY/users-never-asked"
+rule = "FIRST-PARTY"
+old = "            users = _owner_users(base, c.name, args.timeout, args.retries, args.delay)"
+new = "            users = []"
+
+[[mutant]]
+id = "FIRST-PARTY/users-asked-for-teams-endpoint"
+rule = "FIRST-PARTY"
+old = "return _owner_list_request(base, name, \"owner_user\", \"users\", timeout, retries, delay)"
+new = "return _owner_list_request(base, name, \"owner_team\", \"teams\", timeout, retries, delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/users-key-teams"
+rule = "FIRST-PARTY"
+old = "return _owner_list_request(base, name, \"owner_user\", \"users\", timeout, retries, delay)"
+new = "return _owner_list_request(base, name, \"owner_user\", \"teams\", timeout, retries, delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/failed-crate-not-counted"
+rule = "FIRST-PARTY"
+old = "            failed += 1\n        else:\n            print(f\"ok"
+new = "        else:\n            print(f\"ok"
+
+[[mutant]]
+id = "FIRST-PARTY/pace-before-first-request"
+rule = "FIRST-PARTY"
+old = "        if not first_request:\n            time.sleep(args.delay)"
+new = "        if True:\n            time.sleep(args.delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/no-pace-between-crates"
+rule = "FIRST-PARTY"
+old = "        if not first_request:\n            time.sleep(args.delay)"
+new = "        if False:\n            time.sleep(args.delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/no-pace-between-the-two-requests"
+rule = "FIRST-PARTY"
+old = "            teams = _owner_teams(base, c.name, args.timeout, args.retries, args.delay)\n            time.sleep(args.delay)"
+new = "            teams = _owner_teams(base, c.name, args.timeout, args.retries, args.delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/pace-only-first-crate"
+rule = "FIRST-PARTY"
+old = "        first_request = False\n"
+new = ""
+
+[[mutant]]
+id = "FIRST-PARTY/no-pause-before-a-retry"
+rule = "FIRST-PARTY"
+old = "        if attempt:\n            time.sleep(delay)"
+new = "        if attempt:\n            pass"
+
+[[mutant]]
+id = "FIRST-PARTY/pause-before-the-first-try"
+rule = "FIRST-PARTY"
+old = "        if attempt:\n            time.sleep(delay)"
+new = "        if True:\n            time.sleep(delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/pause-is-the-timeout"
+rule = "FIRST-PARTY"
+old = "        if attempt:\n            time.sleep(delay)"
+new = "        if attempt:\n            time.sleep(timeout)"
+
+[[mutant]]
+id = "FIRST-PARTY/malformed-answer-not-retried"
+rule = "FIRST-PARTY"
+old = "        except http.client.HTTPException as exc:"
+new = "        except ZeroDivisionError as exc:"
+
+[[mutant]]
+id = "FIRST-PARTY/malformed-answer-fails-at-once"
+rule = "FIRST-PARTY"
+old = "            last = f\"malformed HTTP answer ({type(exc).__name__})\"\n            continue"
+new = "            raise RuntimeError(f\"malformed HTTP answer ({type(exc).__name__})\") from None"
+
+[[mutant]]
+id = "FIRST-PARTY/online-teams-shape-list-only"
+rule = "FIRST-PARTY"
+old = "if not isinstance(owners, list) or not all(isinstance(t, dict) for t in owners):"
+new = "if not isinstance(owners, list):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-teams-shape-items-only"
+rule = "FIRST-PARTY"
+old = "if not isinstance(owners, list) or not all(isinstance(t, dict) for t in owners):"
+new = "if not all(isinstance(t, dict) for t in owners):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-doc-not-a-dict"
+rule = "FIRST-PARTY"
+old = "owners = doc.get(key) if isinstance(doc, dict) else None"
+new = "owners = doc.get(key)"
+
+[[mutant]]
+id = "FIRST-PARTY/online-timeout-zero-allowed"
+rule = "FIRST-PARTY"
+old = "args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
+new = "args.timeout >= 0 and args.retries >= 0 and args.delay >= 0):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-retries-negative-allowed"
+rule = "FIRST-PARTY"
+old = "args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
+new = "args.timeout > 0 and args.retries >= -1 and args.delay >= 0):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-delay-negative-allowed"
+rule = "FIRST-PARTY"
+old = "args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
+new = "args.timeout > 0 and args.retries >= 0 and args.delay >= -1):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-timeout-inf-allowed"
+rule = "FIRST-PARTY"
+old = "math.isfinite(args.timeout) and math.isfinite(args.delay) and"
+new = "math.isfinite(args.delay) and"
+
+[[mutant]]
+id = "FIRST-PARTY/online-delay-inf-allowed"
+rule = "FIRST-PARTY"
+old = "math.isfinite(args.timeout) and math.isfinite(args.delay) and"
+new = "math.isfinite(args.timeout) and"
+
+[[mutant]]
+id = "FIRST-PARTY/online-allowlist-absent-runs-unchecked"
+rule = "FIRST-PARTY"
+old = "    if allow is None:  # unreachable"
+new = "    if allow is None and False:  # unreachable"
+
+[[mutant]]
+id = "POLICY/first-party-doc-key"
+rule = "POLICY"
+old = "_only(doc, {\"schema\", \"crate\", \"allowed_owner_teams\", \"allowed_owner_users\"}, FIRST_PARTY_FILE)"
+new = "_only(doc, {\"schema\", \"crate\", \"allowed_owner_teams\", \"allowed_owner_users\", \"x\"}, FIRST_PARTY_FILE)"

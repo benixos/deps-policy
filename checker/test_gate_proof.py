@@ -10,8 +10,11 @@ Run: python3 -m unittest discover -s checker -p 'test_*.py' -v   (needs only pyt
 """
 from __future__ import annotations
 
+import argparse
+import contextlib
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -5116,10 +5119,11 @@ class PolicyFiles(unittest.TestCase):
 
     def test_sw_107_first_party_names_have_exact_limits_and_one_spelling_per_crate(self) -> None:
         def fp(*names, repo="private"):
-            return "schema = 1\n" + "".join(f'[[crate]]\nname = {json.dumps(n)}\nrepo = {json.dumps(repo)}\nowner_team = "{TEAM}"\n' for n in names)
-        for name in ("a" * 64, "a" + "-" * 63, "a_b-c9"):
+            return first_party_toml(list(names), repo=repo)
+
+        for name in ("a" * 64, "a" + "-" * 62 + "b", "a_b-c9", "a", "ab", "a9", "a-9"):
             self.assertEqual(set(self.load("first_party.toml", fp(name)).first_party_crates), {name})
-        for name in ("a" * 65, "9a", "-a", "A", "a*", "a?b", "a b", "a.b", "", "a\n", "é"):
+        for name in ("a" * 65, "a" + "-" * 63, "a-", "a_", "ab-", "9a", "-a", "A", "a*", "a?b", "a b", "a.b", "", "a\n", "é"):
             with self.subTest(name):
                 self.refused("first_party.toml", fp(name), "exact crate name")
         self.refused("first_party.toml", fp("a-b", "a_b"), "same crate name")
@@ -5951,6 +5955,157 @@ class OverlayCodeownersPath(unittest.TestCase):
             write(repo / ".github" / "CODEOWNERS", "/nothing/ @x\n")
             found = deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE)
             self.assertEqual([f.crate for f in found], ["deps"])
+
+
+class OwnerAllowlistProof(unittest.TestCase):
+    """The owner allowlist of check-first-party: exact logins only, near misses are refused, and the pacing is real."""
+
+    def test_sw_190_a_login_must_equal_an_allowed_login_not_resemble_one(self) -> None:
+        problems = deps_check._owner_problems
+        allowed_teams = ("github:slash-builder:crates", "github:o:t")
+        for login in (
+            "github:slash-builder:crates-x", "xgithub:slash-builder:crates", "xgithub:slash-builder:cratesx", " github:slash-builder:crates",
+            "github:slash-builder:crates ", "github:slash-builder:crates\n", "GITHUB:SLASH-BUILDER:CRATES", "github:slash-builder:crate",
+            "github:o:t2", "", "github",
+        ):
+            with self.subTest(login):
+                _seen, found = problems([{"kind": "team", "login": login}], "team", allowed_teams)
+                self.assertEqual(found, [f"{login!r} is not an allowed owner team"])
+        for login in allowed_teams:
+            self.assertEqual(problems([{"kind": "team", "login": login}], "team", allowed_teams), ([login], []))
+        allowed_users = ("alice", "bob-2")
+        for login in ("alice2", "xalice", "ali", " alice", "alice\n", "Alice", "bob", "bob-22", "alice,bob-2"):
+            with self.subTest(login):
+                self.assertEqual(problems([{"kind": "user", "login": login}], "user", allowed_users)[1], [f"{login!r} is not an allowed owner user"])
+        self.assertEqual(problems([{"kind": "user", "login": "bob-2"}, {"kind": "user", "login": "alice"}], "user", allowed_users), (["bob-2", "alice"], []))
+        self.assertEqual(problems([], "team", allowed_teams), ([], []))
+        self.assertEqual(problems([{"kind": "team", "login": "x"}], "team", ()), (["x"], ["'x' is not an allowed owner team"]))
+
+    def test_sw_191_the_kind_must_be_exactly_the_kind_asked_for_and_one_owner_is_one_problem(self) -> None:
+        problems = deps_check._owner_problems
+        for kind in ("user", "teams", "team-x", "Team", " team", "", None, 5):
+            with self.subTest(repr(kind)):
+                seen, found = problems([{"kind": kind, "login": "github:o:t"}], "team", ("github:o:t",))
+                self.assertEqual(seen, ["github:o:t"])
+                self.assertEqual(len(found), 1)
+                self.assertIn("expected 'team'", found[0])
+        # Wrong kind AND not on the list: one problem for that owner, and it is the kind.
+        _seen, found = problems([{"kind": "user", "login": "stranger"}], "team", ("github:o:t",))
+        self.assertEqual(found, ["'stranger' has kind 'user', expected 'team'"])
+        _seen, found = problems([{"kind": "users", "login": "alice"}], "user", ("alice",))
+        self.assertEqual(found, ["'alice' has kind 'users', expected 'user'"])
+        # An owner without a usable login is shown as such, and is never allowed.
+        for owner in ({"kind": "team"}, {"kind": "team", "login": None}, {"kind": "team", "login": 5}, {"kind": "team", "login": ["github:o:t"]}):
+            with self.subTest(owner):
+                seen, found = problems([owner], "team", ("github:o:t", "5"))
+                self.assertEqual((seen, found), (["<no login>"], ["'<no login>' is not an allowed owner team"]))
+        self.assertEqual(problems([{"login": "github:o:t"}], "team", ("github:o:t",))[1], ["'github:o:t' has kind 'None', expected 'team'"])
+
+    def run_check(self, teams, users, *, delay="0", allowed_teams=(TEAM, TEAM + "-x", "github:other:crates"), allowed_users=(USER,)):
+        with tempfile.TemporaryDirectory(prefix="owner-allow-") as tmp:
+            pol = Path(tmp) / "policy"
+            shutil.copytree(REPO_ROOT / "policy", pol)
+            (pol / "first_party.toml").write_text(first_party_toml(["crate-a"], teams=allowed_teams, users=allowed_users))
+            with _OwnerApi({"crate-a": (200, {"teams": teams}, {})}, {"crate-a": (200, {"users": users}, {})}) as api:
+                return subprocess.run(
+                    [sys.executable, str(CHECKER), "--policy-dir", str(pol), "check-first-party", "--online", "--api-base", api.base, "--delay", delay, "--retries", "0", "--timeout", "5"],
+                    capture_output=True, text=True, timeout=120,
+                )
+
+    def test_sw_192_the_crates_own_team_must_be_one_of_its_owners_exactly_and_the_report_says_so_first(self) -> None:
+        good = self.run_check([_team()], [_user()])
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        for label, teams in {
+            "an allowed near miss (prefix)": [_team(TEAM + "-x")],
+            "another allowed team": [_team("github:other:crates")],
+            "the login as a user": [_team(TEAM, kind="user")],
+            "no teams at all": [],
+        }.items():
+            with self.subTest(label):
+                proc = self.run_check(teams, [_user()])
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+                line = next(l for l in proc.stdout.splitlines() if l.startswith("FAIL crate-a:"))
+                self.assertTrue(line.startswith(f"FAIL crate-a: not owned by {TEAM}"), line)
+        # Both a missing own team and a stranger: the own team is named first, then the rest, in order.
+        proc = self.run_check([_team("github:other:crates")], [_user("stranger")])
+        line = next(l for l in proc.stdout.splitlines() if l.startswith("FAIL crate-a:"))
+        self.assertRegex(line, rf"^FAIL crate-a: not owned by {re.escape(TEAM)}; 'stranger' is not an allowed owner user \(teams: github:other:crates; users: stranger\)$")
+
+    def test_sw_193_nothing_is_checked_without_the_allowlist_and_the_files_keys_are_required(self) -> None:
+        policy = _bare_policy(["crate-a"])
+        self.assertIsNone(policy.first_party_owners)
+        args = argparse.Namespace(online=True, api_base="http://127.0.0.1:9", timeout=1.0, retries=0, delay=0.0)
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.cmd_check_first_party(policy, args)
+        self.assertIn("carries no owner allowlist", str(ctx.exception))
+
+    def serve_and_run(self, names, delay, **api) -> list[float]:
+        stamps: list[float] = []
+        with tempfile.TemporaryDirectory(prefix="owner-pace-") as tmp:
+            pol = Path(tmp) / "policy"
+            shutil.copytree(REPO_ROOT / "policy", pol)
+            (pol / "first_party.toml").write_text(first_party_toml(names))
+            policy = deps_check.load_policy(pol)
+            answers = {n: (200, {"teams": [_team()]}, {}) for n in names}
+            with _OwnerApi(answers) as server:
+                args = argparse.Namespace(online=True, api_base=server.base, timeout=5.0, retries=0, delay=delay)
+                with unittest.mock.patch.object(deps_check.time, "sleep", side_effect=lambda s: stamps.append(s)):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        deps_check.cmd_check_first_party(policy, args)
+        return stamps
+
+    def test_sw_194_every_request_but_the_first_is_preceded_by_the_delay(self) -> None:
+        self.assertEqual(self.serve_and_run(["crate-a"], 7.5), [7.5])  # team, pause, user: nothing before the first
+        self.assertEqual(self.serve_and_run(["crate-a", "crate-b", "crate-c"], 2.5), [2.5] * 5)  # 6 requests, 5 pauses
+
+    def test_sw_195_a_retry_waits_the_delay_and_the_first_try_does_not(self) -> None:
+        pauses: list[float] = []
+        ok = (200, {"teams": [_team()]}, {})
+        with _OwnerApi({"crate-a": [(500, {}, {}), (500, {}, {}), ok]}) as api:
+            with unittest.mock.patch.object(deps_check.time, "sleep", side_effect=lambda s: pauses.append(s)):
+                teams = deps_check._owner_teams(api.base, "crate-a", 3.0, 2, 4.5)
+        self.assertEqual(len(teams), 1)
+        self.assertEqual(pauses, [4.5, 4.5])  # two retries, each after one pause; not the 3.0 timeout, not before the first try
+        pauses.clear()
+        with _OwnerApi({"crate-a": ok}) as api, unittest.mock.patch.object(deps_check.time, "sleep", side_effect=lambda s: pauses.append(s)):
+            deps_check._owner_teams(api.base, "crate-a", 3.0, 2, 4.5)
+        self.assertEqual(pauses, [])
+
+    def test_sw_196_a_network_error_is_retried_like_a_busy_registry(self) -> None:
+        import urllib.error
+
+        class Resp:
+            def __init__(self, body: bytes) -> None:
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a) -> None:
+                return None
+
+            def read(self, n: int) -> bytes:
+                return self.body[:n]
+
+        calls: list[int] = []
+
+        class Opener:
+            def open(self, req, timeout=None):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise urllib.error.URLError("connection refused")
+                if len(calls) == 2:
+                    raise TimeoutError("timed out")
+                return Resp(json.dumps({"teams": [_team()]}).encode())
+
+        with unittest.mock.patch.object(deps_check.urllib.request, "build_opener", return_value=Opener()):
+            self.assertEqual(len(deps_check._owner_teams("http://127.0.0.1:1", "crate-a", 1.0, 2, 0)), 1)
+            self.assertEqual(len(calls), 3)
+            calls.clear()
+            with self.assertRaises(RuntimeError) as ctx:
+                deps_check._owner_teams("http://127.0.0.1:1", "crate-a", 1.0, 1, 0)
+            self.assertEqual(str(ctx.exception), "unreachable (TimeoutError)")
+            self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":
