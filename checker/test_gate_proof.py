@@ -996,6 +996,180 @@ class GateProof(unittest.TestCase):
                 deps_check.verify_path_nodes(nodes(Path(td) / "broken"))
 
 
+def _case_insensitive_filesystem(where: Path) -> bool:
+    probe = Path(tempfile.mkdtemp(prefix="CaseProbe-", dir=where))
+    try:
+        return (probe.parent / probe.name.lower()).exists()
+    finally:
+        probe.rmdir()
+
+
+@unittest.skipIf(shutil.which("cargo") is None or shutil.which("git") is None, "cargo and git are required")
+class CaseCollisionProof(unittest.TestCase):
+    """F2: a tracked path that differs only by case from an owned directory.
+
+    CODEOWNERS and the first-party list are compared exactly (GitHub is case-sensitive), but on a case-insensitive checkout
+    `crates/App/build.rs` is written into `crates/app/`, and a walk of the working tree reports it there, owned. The checker
+    reads the names git records instead. The collision is built with index entries, so it needs no particular filesystem."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-case-")
+        self.base = Path(self._tmp.name)
+        self.fx = Fixture(self.base)
+        # Owned by exact path, not by `*`: the control depends on the rule for crates/app/ really covering the member.
+        write(self.fx.repo / ".github" / "CODEOWNERS", "/crates/app/ @fixture-owner\n")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def track(self, repo: Path, *extra: str) -> None:
+        """git init and add the working tree, then add each ``extra`` path to the index only (no file is written)."""
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "add", "-A")
+        for path in extra:
+            blob = subprocess.run(
+                ["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input="fn main() {}\n", capture_output=True, text=True, check=True
+            ).stdout.strip()
+            _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+
+    def test_c1_control_a_git_checkout_with_no_variant_passes_strict(self) -> None:
+        self.track(self.fx.repo)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        # The same tree with an unrelated tracked file and a file whose name only starts like the owned directory.
+        self.track(self.fx.repo, "crates/app-extra/build.rs", "crates/application/x.rs", "Crates2/app/y.rs")
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+
+    def test_c2_a_tracked_path_that_differs_only_by_case_from_an_owned_directory_is_a_finding(self) -> None:
+        for variant in ["crates/App/build.rs", "crates/APP/src/lib.rs", "Crates/app/build.rs", "crates/App"]:
+            with self.subTest(tracked=variant):
+                shutil.rmtree(self.fx.repo / ".git", ignore_errors=True)
+                self.track(self.fx.repo, variant)
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertEqual(codes(findings), {"case-collision"}, out)
+                (f,) = findings
+                self.assertIn(variant, f["message"])
+                self.assertEqual(f["crate"], variant)
+                # Advisory reports it without blocking, as for every other finding.
+                rc, findings, out = self.fx.check("advisory")
+                self.assertEqual(rc, deps_check.EXIT_OK, out)
+                self.assertIn("case-collision", codes(findings))
+
+    def test_c3_a_checkout_whose_index_cannot_be_read_is_a_finding_not_an_export(self) -> None:
+        # `.git` exists, so this is a checkout; if git cannot read it, "no tracked names" would be a pass for the wrong reason.
+        (self.fx.repo / ".git").mkdir()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"git-unreadable"}, out)
+
+    def test_c4_a_real_case_insensitive_checkout_cannot_hide_the_variant(self) -> None:
+        # The bug as it happened: commit both spellings, clone, and let the filesystem merge the two directories.
+        if not _case_insensitive_filesystem(self.base):
+            self.skipTest("this filesystem is case-sensitive, so the checkout does not merge crates/App into crates/app; the index-based tests above cover the same rule")
+        self.track(self.fx.repo, "crates/App/build.rs")
+        _git(self.fx.repo, "commit", "-q", "-m", "fixture")
+        clone = self.base / "clone"
+        _git(self.base, "clone", "-q", "--no-hardlinks", str(self.fx.repo), str(clone))
+        self.assertTrue((clone / "crates" / "app" / "build.rs").exists())  # it landed in the owned directory
+        self.fx.repo = clone
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"case-collision"}, out)
+
+    def test_c5_the_overlay_directory_is_owned_exactly_too(self) -> None:
+        # An overlay's own policy files are the most valuable thing a variant could land in.
+        (self.base / "ov").mkdir()
+        ov = OverlayFixture(self.base / "ov")
+        write(ov.repo / ".github" / "CODEOWNERS", "/crates/ @fixture-owner\n/deps/ @fixture-owner\n")
+        self.track(ov.repo)
+        rc, findings, out = ov.check("strict")
+        self.assertEqual((rc, findings), (deps_check.EXIT_OK, []), out)
+        shutil.rmtree(ov.repo / ".git")
+        self.track(ov.repo, "Deps/budgets.toml")
+        rc, findings, out = ov.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"case-collision"}, out)
+        self.assertIn("overlay deps/", findings[0]["message"])
+
+    # -- the comparison on its own, on any filesystem
+    def test_c6_case_variants(self) -> None:
+        cv = deps_check.case_variants
+        tracked = [
+            "crates/foo/Cargo.toml",  # the owned spelling: not a variant
+            "crates/foo/src/lib.rs",
+            "crates/Foo/build.rs",
+            "crates/FOO/Cargo.toml",
+            "Crates/foo/x.rs",
+            "crates/foo-extra/a.rs",  # a longer name, not the directory
+            "crates/foobar/a.rs",
+            "crates/fo/a.rs",
+            "other/foo/a.rs",
+        ]
+        self.assertEqual(cv(tracked, "crates/foo"), ["Crates/foo/x.rs", "crates/FOO/Cargo.toml", "crates/Foo/build.rs"])
+        self.assertEqual(cv(tracked, "crates/foo/"), cv(tracked, "crates/foo"))
+        self.assertEqual(cv(["crates/FOO"], "crates/foo"), ["crates/FOO"])  # a file named like the directory
+        self.assertEqual(cv(["crates/foo"], "crates/foo"), [])
+        for whole_repo in (".", "", "/"):
+            self.assertEqual(cv(tracked, whole_repo), [])
+        self.assertEqual(cv([], "crates/foo"), [])
+
+    def test_c7_case_variants_ignores_unicode_form_and_case_folding_too(self) -> None:
+        # APFS keeps the spelling but matches names regardless of normalization form, and case-folds beyond ASCII.
+        cv = deps_check.case_variants
+        nfc, nfd = "café", "café"
+        self.assertNotEqual(nfc, nfd)
+        self.assertEqual(cv([f"crates/{nfd}/x.rs"], f"crates/{nfc}"), [f"crates/{nfd}/x.rs"])
+        self.assertEqual(cv([f"crates/{nfc}/x.rs"], f"crates/{nfc}"), [])
+        self.assertEqual(cv(["crates/STRASSE/x.rs"], "crates/straße"), ["crates/STRASSE/x.rs"])
+        self.assertEqual(cv(["crates/İx/a.rs"], "crates/i̇x"), ["crates/İx/a.rs"])
+
+    def test_c8_tracked_files_are_the_names_git_records(self) -> None:
+        repo = self.base / "tracked"
+        write(repo / "a.txt", "x\n")
+        write(repo / "dir with space" / "b.txt", "x\n")
+        write(repo / "café.txt", "x\n")
+        try:
+            write(repo / "new\nline.txt", "x\n")
+        except OSError:
+            pass
+        self.track(repo, "Dir/Upper.txt")
+        got = deps_check.tracked_files(repo)
+        self.assertIn("Dir/Upper.txt", got)  # an index entry with no file on disk
+        self.assertIn("dir with space/b.txt", got)
+        self.assertIn("café.txt", got)
+        self.assertEqual(got, sorted(got))  # git's own order; nothing dropped or duplicated
+        self.assertEqual(len(got), len(set(got)))
+        if (repo / "new\nline.txt").exists():
+            self.assertIn("new\nline.txt", got)  # NUL-separated, so a newline in a name does not split it
+        # An export (no .git, no repository above it): no tracked names, which is None and not an empty list.
+        export = self.base / "export"
+        write(export / "a.txt", "x\n")
+        self.assertIsNone(deps_check.tracked_files(export))
+
+    def test_c10_git_that_cannot_run_is_an_error_in_a_checkout_and_nothing_in_an_export(self) -> None:
+        from unittest import mock
+
+        checkout, export = self.base / "co", self.base / "ex"
+        (checkout / ".git").mkdir(parents=True)
+        export.mkdir()
+        with mock.patch.object(deps_check.subprocess, "run", side_effect=FileNotFoundError("git")):
+            with self.assertRaises(deps_check.GitError):
+                deps_check.tracked_files(checkout)
+            self.assertIsNone(deps_check.tracked_files(export))
+
+    def test_c9_member_files_include_tracked_names_spelled_as_git_has_them(self) -> None:
+        self.track(self.fx.repo, "crates/app/generated.rs", "crates/App/other.rs")
+        tracked = deps_check.tracked_files(self.fx.repo)
+        files = deps_check._member_files(self.fx.repo, "crates/app", tracked)
+        self.assertIn("crates/app/generated.rs", files)  # tracked, not on disk
+        self.assertIn("crates/app/Cargo.toml", files)  # on disk and tracked, once
+        self.assertEqual(len(files), len(set(files)))
+        self.assertFalse([f for f in files if f.startswith("crates/App/")], files)  # the variant is not the owned directory's file
+
+
 class OverlayFixture(Fixture):
     """The same synthetic repo, but its root and budget come from its OWN deps/ overlay .
 

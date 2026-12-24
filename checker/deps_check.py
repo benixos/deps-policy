@@ -41,10 +41,12 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1373,16 +1375,82 @@ def _scan_symlinks(repo: Path, rid: str) -> list[Finding]:
     return out
 
 
-def _member_files(repo: Path, rel_dir: str) -> list[str]:
+class GitError(Exception):
+    pass
+
+
+def tracked_files(repo: Path) -> list[str] | None:
+    """The paths git records for ``repo``, exactly as spelled in the index (``git ls-files -z``), relative to ``repo``.
+
+    A working tree cannot say what is tracked: on a case-insensitive filesystem (APFS, NTFS) two tracked paths that differ
+    only by case land in one file, and a walk then reports whichever spelling the owned directory has. The index is the
+    only record of both.
+
+    Returns None when ``repo`` is not in a git work tree and has no `.git` of its own (a ``git archive`` export or a
+    tarball): there are no tracked names to read and the working tree is all there is. A checkout whose index cannot be read
+    raises GitError, so that it is reported and never read as an export."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
+    env["LC_ALL"] = "C"
+    is_checkout = os.path.lexists(repo / ".git")
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "-C", str(repo), "ls-files", "-z", "--cached"],
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        if is_checkout:
+            raise GitError(f"git is not runnable ({type(exc).__name__}: {exc})") from None
+        return None
+    if proc.returncode != 0:
+        if is_checkout:
+            raise GitError(f"git ls-files failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+        return None
+    return [os.fsdecode(b) for b in proc.stdout.split(b"\0") if b]
+
+
+def _caseless_key(path: str) -> str:
+    """How a case- and normalization-insensitive filesystem compares names (Unicode caseless match: NFD of the NFD casefold)."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
+def case_variants(tracked: Iterable[str], owned_dir: str) -> list[str]:
+    """Tracked paths that are inside ``owned_dir`` on a case-insensitive filesystem but not on GitHub or on Linux.
+
+    CODEOWNERS patterns and ``first_party`` paths are compared exactly, so ``crates/Foo/build.rs`` is not owned by a rule for
+    ``/crates/foo/``; yet checked out on APFS it is written into ``crates/foo/`` and the working tree shows it there. The
+    comparison here is exact on one side and caseless on the other: a path that matches only the caseless one is returned.
+    The directory ``.`` has no variant: no tracked path starts with ``./``."""
+    d = owned_dir.strip("/")
+    kd = _caseless_key(d)
+    out = []
+    for p in tracked:
+        if p == d or p.startswith(d + "/"):
+            continue
+        kp = _caseless_key(p)
+        if kp == kd or kp.startswith(kd + "/"):
+            out.append(p)
+    return sorted(out)
+
+
+def _under(tracked: Iterable[str], rel_dir: str) -> list[str]:
+    """Tracked paths inside ``rel_dir``, compared exactly (case-sensitively)."""
+    d = rel_dir.strip("/")
+    return [p for p in tracked if d in ("", ".") or p.startswith(d + "/")]
+
+
+def _member_files(repo: Path, rel_dir: str, tracked: list[str] | None = None) -> list[str]:
+    """Every file of a member: what is on disk under it, plus every tracked path under it spelled exactly as git has it."""
+    out = list(_under(tracked, rel_dir)) if tracked else []
     base = repo if rel_dir in (".", "") else repo / rel_dir
     if not base.is_dir() or base.is_symlink():
-        return []
-    out = []
+        return sorted(set(out))
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
         for name in sorted(filenames):
             out.append((Path(dirpath) / name).relative_to(repo).as_posix())
-    return out
+    return sorted(set(out))
 
 
 def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list[Finding]:
@@ -1458,21 +1526,45 @@ def scan_static(policy: Policy, root: Root, repo: Path, today: _dt.date) -> list
                 f.append(Finding("cargo-config", rid, f"{rel}: {what} is not allowed in a repository (DEP-1, DEP-5)"))
     # CODEOWNERS must cover every first-party member.
     rules = load_codeowners(repo)
+    try:
+        tracked = tracked_files(repo)
+    except GitError as exc:
+        tracked = None
+        f.append(Finding("git-unreadable", rid, f"{exc}; the tracked file names cannot be compared with the owned directories (fail closed)"))
     if rules is None:
         f.append(Finding("codeowners", rid, "no CODEOWNERS file; first-party members must be CODEOWNERS-protected (DEP-1)"))
     else:
         for rel_dir, name in sorted(root.first_party.items()):
-            if not codeowners_covers(rules, rel_dir, _member_files(repo, rel_dir)):
+            if not codeowners_covers(rules, rel_dir, _member_files(repo, rel_dir, tracked)):
                 f.append(Finding("codeowners", rid, f"first-party member {name} ({rel_dir}) is not covered by CODEOWNERS", name))
         if root.overlay_dir is not None:
             rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME
-            if not codeowners_covers(rules, rel, _member_files(repo, rel)):
+            if not codeowners_covers(rules, rel, _member_files(repo, rel, tracked)):
                 f.append(
                     Finding(
                         "codeowners",
                         rid,
                         f"the overlay {rel}/ is not covered by CODEOWNERS; a repository that anyone can edit would set its own policy (DEP-1, DEP-9)",
                         rel,
+                    )
+                )
+    # A tracked path that is inside an owned directory only when case is ignored is never owned by a rule for that directory
+    # (CODEOWNERS and the first-party list are exact), yet a case-insensitive checkout writes it there. This does not need the
+    # CODEOWNERS file, and it holds on any filesystem because it reads the index, not the working tree.
+    if tracked:
+        owned = [(rel_dir, f"first-party member {name}") for rel_dir, name in sorted(root.first_party.items())]
+        if root.overlay_dir is not None:
+            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME
+            owned.append((rel, f"the overlay {rel}/"))
+        for rel_dir, what in owned:
+            for p in case_variants(tracked, rel_dir):
+                f.append(
+                    Finding(
+                        "case-collision",
+                        rid,
+                        f"tracked path {p!r} differs only by case from {what} ({rel_dir}/): a case-insensitive checkout writes it "
+                        "into that directory, where this check would count it as covered by CODEOWNERS (DEP-1)",
+                        p,
                     )
                 )
     return f
