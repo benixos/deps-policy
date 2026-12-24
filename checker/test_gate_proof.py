@@ -48,6 +48,16 @@ sys.path.insert(0, str(HERE))
 import deps_check  # noqa: E402
 
 
+def _new_tree(text: str) -> str:
+    """A `cargo tree` text written as `NAME vVER ...|` per line (the shorthand used by the older cases) in the format the checker
+    asks cargo for, `<features>|<package>|`: the empty feature list and a `|` are put in front of each package, after the branch."""
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"^((?:│   |    )*(?:├── |└── ))?([A-Za-z0-9_-]+ v.*)$", line)
+        out.append(f"{m.group(1) or ''}|{m.group(2)}" if m else line)
+    return "\n".join(out)
+
+
 def pkgsum(name: str, version: str) -> str:
     return hashlib.sha256(f"fixture:{name}-{version}".encode()).hexdigest()
 
@@ -4542,7 +4552,7 @@ class ClosureUnits(unittest.TestCase):
                 "        └── devgrand v1.0.0|",
             ]
         )
-        scope = {n.name: n.scope for n in deps_check.parse_tree(text)}
+        scope = {n.name: n.scope for n in deps_check.parse_tree(_new_tree(text))}
         self.assertEqual(
             scope,
             {
@@ -4551,7 +4561,7 @@ class ClosureUnits(unittest.TestCase):
                 "macchild": "build", "macgrand": "build", "macpath": "build", "devonly": "dev", "devchild": "dev", "devgrand": "dev",
             },
         )
-        edge = {n.name: n.edge for n in deps_check.parse_tree(text)}
+        edge = {n.name: n.edge for n in deps_check.parse_tree(_new_tree(text))}
         self.assertEqual((edge["alpha"], edge["bd"], edge["bdchild"], edge["devonly"], edge["app"]), ("normal", "build", "normal", "dev", "root"))
 
     def test_sw_65_every_table_a_dependency_can_be_written_in_is_scanned(self) -> None:
@@ -4738,7 +4748,9 @@ class ClosureFixtures(unittest.TestCase):
         self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
         refused = sorted(f["crate"] for f in findings if f["code"] == "path-not-first-party")
         self.assertEqual(refused, sorted(n for n, ok in names.items() if not ok), out)
-        self.assertEqual(codes(findings), {"path-not-first-party"}, out)
+        # A tab or a newline in a name is also refused as a name (it can split a `cargo tree` line); a blank is not.
+        self.assertEqual(codes(findings), {"path-not-first-party", "unsafe-path-name"}, out)
+        self.assertEqual(sorted(f["crate"] for f in findings if f["code"] == "unsafe-path-name"), sorted(["crates/foo\n", "crates/foo\t"]), out)
         self.assertFalse(any(f["crate"] == "crates/foo" for f in findings), out)
         # The member itself, alone, is accepted.
         for name, ok in names.items():
@@ -4782,6 +4794,7 @@ class ClosureFixtures(unittest.TestCase):
 
     def test_sw_75_build_output_and_vcs_directories_are_not_scanned_and_symlinks_are_not_followed(self) -> None:
         bad = '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\ng = { git = "https://example.invalid/g.git" }\n'
+        subprocess.run(["git", "init", "-q", str(self.fx.repo)], check=True)  # a `.git` that is not a repository is a finding
         for skipped in (".git", "target", "node_modules"):
             write(self.fx.repo / skipped / "Cargo.toml", bad)
             write(self.fx.repo / skipped / "deep" / "Cargo.lock", "this is [not toml\n")
@@ -5349,7 +5362,7 @@ class SourceReading(unittest.TestCase):
         write(pol / "roots.toml", "schema = 1\n" + self.ROOT)
         policy = deps_check.load_policy(pol)
         text = tree.replace("{repo}", str(repo.resolve()))
-        with unittest.mock.patch.object(deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(text)):
+        with unittest.mock.patch.object(deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(_new_tree(text))):
             with unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(cache or self.base / "no-cache")}):
                 res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE, vendor_dir=vendor)
         self.found = res.findings
@@ -5393,7 +5406,7 @@ class SourceReading(unittest.TestCase):
             ("good last", "app v0.1.0 ({repo}/crates/app)|\n├── other v1.0.0|\n│   └── fpc v1.0.0 (git+https://example.invalid/fpc.git#abc)|\n└── fpc v1.0.0|\n"),
         ):
             with self.subTest(order), unittest.mock.patch.object(
-                deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(text.replace("{repo}", str(repo.resolve())))
+                deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(_new_tree(text.replace("{repo}", str(repo.resolve()))))
             ), unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(self.base / "no-cache")}):
                 res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE)
                 self.assertFalse(res.crates[("fpc", "1.0.0")].first_party)
@@ -5406,7 +5419,7 @@ class SourceReading(unittest.TestCase):
         write(pol / "first_party.toml", first_party_toml(["stray"]))
         policy = deps_check.load_policy(pol)
         repo = self.base / "repo"
-        with unittest.mock.patch.object(deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(tree.replace("{repo}", str(repo.resolve())))):
+        with unittest.mock.patch.object(deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(_new_tree(tree.replace("{repo}", str(repo.resolve()))))):
             res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE)
         self.assertEqual({f.code for f in res.findings} - {"unlisted"}, {"path-not-first-party", "first-party-source"})
 
@@ -6279,6 +6292,240 @@ class RatchetObjects(unittest.TestCase):
         self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
         self.assertIn("git show", proc.stderr)
         self.assertIn("cannot ratchet (fail closed)", proc.stderr)
+
+
+def _git_repo(path: Path, files: dict[str, str] | None = None) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    for rel, text in (files or {}).items():
+        write(path / rel, text)
+    if files:
+        subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+    return path
+
+
+class TreeParseClosure(unittest.TestCase):
+    """The `cargo tree` line format `<features>|<package>|`: what the parse refuses, since it must be exact or raise."""
+
+    def refuses(self, text: str) -> None:
+        with self.assertRaises(RuntimeError):
+            deps_check.parse_tree(text)
+
+    def test_sw_200_a_package_line_has_exactly_the_shape_cargo_prints(self) -> None:
+        for bad in (
+            "|a|b v1.0.0|",  # a name that is not a crate name
+            "|a.b v1.0.0|",
+            "|a(b v1.0.0|",
+            "|a v1.0|x|",  # a version that holds a bar
+            "|a v1.0(x)|",  # ... or a parenthesis
+            "|a v1.0.0 extra|",
+            "|a v1.0.0 (|",
+            "|a v1.0.0 ()x|",
+            "|a v1.0.0 (proc-macro) junk|",
+            "    |a v1.0.0|",  # indentation without a branch mark
+            "|├── a v1.0.0|",  # a branch mark after the bar is part of the package text
+            "a v1.0.0|",  # no features field
+            "|a v1.0.0",  # no closing bar
+            "f g|a v1.0.0|",  # a space in the features
+        ):
+            with self.subTest(bad):
+                self.refuses(bad + "\n")
+        for ok, name, src in (
+            ("|a v1.0.0|", "a", None),
+            ("f1,f2|a v1.0.0 (/r/x)|", "a", "path:/r/x"),
+            ("|a v1.0.0 (/r/ev|il)|", "a", "path:/r/ev|il"),
+            ("|a v1.0.0 (/r/ev(il)|", "a", "path:/r/ev(il"),
+            ("|a v1.0.0 (/r/x (/r/crates/app))|", "a", "path:/r/x (/r/crates/app)"),
+            ("|a v1.0.0 (proc-macro) (/r/x)|", "a", "path:/r/x"),
+            ("|a v1.0.0 (git+https://e.invalid/a.git#1)|", "a", "git+https://e.invalid/a.git#1"),
+            ("|a v1.0.0 (C:\\\\r\\\\x)|", "a", "path:C:\\\\r\\\\x"),
+            ("|a v1.0.0 (D:/r/x)|", "a", "path:D:/r/x"),
+            ("|a v1.0.0| (*)", "a", None),
+        ):
+            with self.subTest(ok):
+                (n,) = deps_check.parse_tree(ok + "\n")
+                self.assertEqual((n.name, n.source), (name, src))
+        (n,) = deps_check.parse_tree("|a v1.0.0 (proc-macro)|\n")
+        self.assertTrue(n.proc_macro)
+        (n,) = deps_check.parse_tree("|a v1.0.0 (/proc-macro)|\n")
+        self.assertFalse(n.proc_macro)
+        (n,) = deps_check.parse_tree("f1,,f2|a v1.0.0|\n")
+        self.assertEqual(n.features, ["f1", "f2"])
+        (n,) = deps_check.parse_tree("|a v1.0.0 (/r/line\u2028sep\x85x)|\n")  # not a line break to the parse
+        self.assertEqual(n.source, "path:/r/line\u2028sep\x85x")
+        nodes = deps_check.parse_tree("|a v1.0.0|\n└── |b v1.0.0|\n    └── |c v1.0.0|\n")
+        self.assertEqual([x.depth for x in nodes], [0, 1, 2])
+        nodes = deps_check.parse_tree("|a v1.0.0|\n├── |b v1.0.0|\n│   └── |c v1.0.0|\n└── |d v1.0.0|\n")
+        self.assertEqual([(x.name, x.depth) for x in nodes], [("a", 0), ("b", 1), ("c", 2), ("d", 1)])
+
+    def test_sw_201_a_directory_name_with_a_branch_mark_in_it_is_not_a_branch(self) -> None:
+        (n,) = deps_check.parse_tree("|a v1.0.0 (/r/├── x/└── y)|\n")
+        self.assertEqual((n.depth, n.source), (0, "path:/r/├── x/└── y"))
+
+    def test_sw_202_a_path_package_is_what_its_directory_says_it_is(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="verify-") as tmp:
+            d = Path(tmp) / "pkg"
+            write(d / "Cargo.toml", '[package]\nname = "a"\nversion = "1.0.0"\n')
+            line = lambda name, ver, path: deps_check.parse_tree(f"|{name} v{ver} ({path})|\n")
+            deps_check.verify_path_nodes(line("a", "1.0.0", d))
+            write(d / "Cargo.toml", '[package]\nname = "a"\nversion.workspace = true\n')
+            deps_check.verify_path_nodes(line("a", "1.0.0", d))  # an inherited version is a table: not compared
+            for name, ver in (("b", "1.0.0"), ("a", "2.0.0")):
+                write(d / "Cargo.toml", '[package]\nname = "a"\nversion = "1.0.0"\n')
+                with self.assertRaises(deps_check.CargoError):
+                    deps_check.verify_path_nodes(line(name, ver, d))
+            write(d / "Cargo.toml", '[package]\nname = 5\nversion = "1.0.0"\n')
+            with self.assertRaises(deps_check.CargoError):
+                deps_check.verify_path_nodes(line("a", "1.0.0", d))
+            for text in ("this is [not toml", '[workspace]\nmembers = []\n', "[package]\n"):
+                write(d / "Cargo.toml", text)
+                with self.assertRaises(deps_check.CargoError):
+                    deps_check.verify_path_nodes(line("a", "1.0.0", d))
+            with self.assertRaises(deps_check.CargoError):
+                deps_check.verify_path_nodes(line("a", "1.0.0", Path(tmp) / "missing"))
+            # A registry crate has no directory to check, and a directory is read once however many nodes name it.
+            deps_check.verify_path_nodes(deps_check.parse_tree("|a v1.0.0|\n"))
+            write(d / "Cargo.toml", '[package]\nname = "a"\nversion = "1.0.0"\n')
+            deps_check.verify_path_nodes(deps_check.parse_tree(f"|a v1.0.0 ({d})|\n└── |a v1.0.0 ({d})|\n"))
+
+
+class TrackedNamesClosure(unittest.TestCase):
+    """The names git tracks, read exactly, and what is made of them."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="tracked-")
+        self.base = Path(self._tmp.name).resolve()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_sw_210_tracked_names_are_the_index_exactly_and_the_environment_cannot_redirect_them(self) -> None:
+        a = _git_repo(self.base / "a", {"a.txt": "1", "dir/b.txt": "2"})
+        b = _git_repo(self.base / "b", {"other.txt": "x"})
+        self.assertEqual(sorted(deps_check.tracked_files(a)), ["a.txt", "dir/b.txt"])
+        self.assertEqual(deps_check.tracked_files(_git_repo(self.base / "empty")), [])
+        for var, value in (
+            ("GIT_DIR", str(b / ".git")),
+            ("GIT_INDEX_FILE", str(b / ".git" / "index")),
+            ("GIT_WORK_TREE", str(b)),
+            ("GIT_COMMON_DIR", str(b / ".git")),
+        ):
+            with self.subTest(var), unittest.mock.patch.dict(os.environ, {var: value}):
+                self.assertEqual(sorted(deps_check.tracked_files(a)), ["a.txt", "dir/b.txt"])
+
+    def test_sw_211_a_configured_fsmonitor_hook_is_never_run(self) -> None:
+        repo = _git_repo(self.base / "r", {"a.txt": "1"})
+        mark = self.base / "MARK"
+        hook = self.base / "hook.sh"
+        hook.write_text(f'#!/bin/sh\ntouch {mark}\nprintf "\\0"\n')
+        hook.chmod(0o755)
+        subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", str(hook)], check=True)
+        self.assertEqual(deps_check.tracked_files(repo), ["a.txt"])
+        self.assertFalse(mark.exists(), "a repository's own fsmonitor hook ran")
+
+    def test_sw_212_what_is_not_a_checkout_has_no_tracked_names_and_what_is_a_broken_checkout_is_an_error(self) -> None:
+        export = self.base / "export"
+        write(export / "a.txt", "1")
+        self.assertIsNone(deps_check.tracked_files(export))
+        # `.git` as a file (a worktree or a submodule) that points nowhere, and as a directory that is not a repository.
+        (export / ".git").write_text("gitdir: /nonexistent/for/sure\\n")
+        with self.assertRaises(deps_check.GitError):
+            deps_check.tracked_files(export)
+        (export / ".git").unlink()
+        (export / ".git").mkdir()
+        with self.assertRaises(deps_check.GitError):
+            deps_check.tracked_files(export)
+
+    def test_sw_213_names_are_decoded_from_bytes_without_losing_any_and_empty_entries_are_dropped(self) -> None:
+        fake = subprocess.CompletedProcess([], 0, stdout=b"a/\xffb\x00c\x00\x00", stderr=b"")
+        with unittest.mock.patch.object(deps_check.subprocess, "run", return_value=fake):
+            names = deps_check.tracked_files(self.base)
+        self.assertEqual(names, [os.fsdecode(b"a/\xffb"), "c"])
+        self.assertNotEqual(names[0], "a/b")
+
+    def test_sw_214_caseless_keys_follow_unicode_matching(self) -> None:
+        key = deps_check._caseless_key
+        self.assertEqual(key("Crates/Foo"), key("crates/FOO"))
+        self.assertEqual(key("caf\u00e9"), key("cafe\u0301"))  # composed and decomposed
+        self.assertEqual(key("CAF\u00c9"), key("cafe\u0301"))
+        self.assertEqual(key("stra\u00dfe"), key("STRASSE"))  # case folding, not lower-casing
+        self.assertEqual(key("a\u0345\u0300"), key("a\u0300\u0345"))  # marks are put in canonical order before folding
+        self.assertNotEqual(key("crates/foo"), key("crates/fo0"))
+        self.assertNotEqual(key("crates/foo"), key("crates/foo "))
+
+    def test_sw_215_a_tracked_path_that_is_inside_an_owned_directory_only_when_case_is_ignored_is_a_variant(self) -> None:
+        variants = deps_check.case_variants
+        tracked = ["crates/foo/a.rs", "crates/Foo/b.rs", "crates/FOO", "crates/foo", "crates/foolish/c.rs", "crates/foobar", "x/crates/foo/d.rs", "crates/f\u00f6o/e.rs"]
+        self.assertEqual(variants(tracked, "crates/foo"), ["crates/FOO", "crates/Foo/b.rs"])
+        self.assertEqual(variants(tracked, "crates/foo/"), ["crates/FOO", "crates/Foo/b.rs"])
+        self.assertEqual(variants(["crates/Foo/b.rs", "crates/Fo/c"], "crates/Foo"), [])  # exact spelling is not a variant
+        self.assertEqual(variants(["a/B", "a/b/c", "A/b"], "a/b"), ["A/b", "a/B"])
+        self.assertEqual(variants(["README", "readme"], "."), [])
+        self.assertEqual(variants(["b/Z", "b/z", "b/Y"], "B"), ["b/Y", "b/Z", "b/z"])  # sorted
+
+    def test_sw_216_the_files_of_a_member_are_the_tracked_ones_exactly_spelled_plus_what_is_on_disk(self) -> None:
+        repo = self.base / "repo"
+        write(repo / "crates" / "app" / "Cargo.toml", "x = 1\n")
+        write(repo / "crates" / "app" / "src" / "lib.rs", "//\n")
+        tracked = ["crates/app/Cargo.toml", "crates/app/Cargo.toml", "crates/App/evil.rs", "crates/app/gone.rs", "crates/appx/y", "other"]
+        self.assertEqual(
+            deps_check._member_files(repo, "crates/app", tracked),
+            ["crates/app/Cargo.toml", "crates/app/gone.rs", "crates/app/src/lib.rs"],
+        )
+        # A member that is missing on disk, or a symlink, is read from the index alone, still without duplicates.
+        self.assertEqual(deps_check._member_files(repo, "crates/ghost", ["crates/ghost/a", "crates/ghost/a", "crates/ghost/b"]), ["crates/ghost/a", "crates/ghost/b"])
+        outside = self.base / "outside"
+        write(outside / "secret.rs", "//\n")
+        (repo / "linked").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(deps_check._member_files(repo, "linked", ["linked/a"]), ["linked/a"])
+        self.assertEqual(deps_check._member_files(repo, "linked"), [])
+        # The repository root as a member takes every tracked path.
+        self.assertEqual(deps_check._under(["a/b", "c"], "."), ["a/b", "c"])
+        self.assertEqual(deps_check._under(["a/b", "c"], ""), ["a/b", "c"])
+        self.assertEqual(deps_check._under(["a/b", "ab/c", "c"], "a"), ["a/b"])
+        self.assertEqual(deps_check._under(["a/b", "ab/c", "c"], "/a/"), ["a/b"])
+
+    def test_sw_217_control_characters_in_a_name_are_refused_wherever_the_name_is_seen(self) -> None:
+        repo = self.base / "repo"
+        names = ["a\nb", "c\td", "e\x7ff", "g\x01h", "i\rj", "k\x1fl", "m\x00n".replace("\x00", "\x1e"), "o\x0bp"]
+        for n in names:
+            write(repo / "dir" / n, "x")
+        write(repo / "ok name é" / "f", "x")
+        write(repo / "target" / "q\nr", "x")  # build output is not walked
+        write(repo / "node_modules" / "q\ns", "x")
+        write(repo / ".git" / "q\nt", "x")
+        found = deps_check._scan_control_names(repo, "r", None)
+        self.assertEqual([f.crate for f in found], sorted(f"dir/{n}" for n in names))
+        self.assertTrue(all(f.code == "unsafe-path-name" and f.root == "r" for f in found))
+        # A name only in the index (a path git tracks that the working tree does not show) is found too.
+        found = deps_check._scan_control_names(self.base / "empty-dir", "r", ["x/ok", "x/bad\nname", "y\tz"])
+        self.assertEqual([f.crate for f in found], ["x/bad\nname", "y\tz"])
+        self.assertEqual(deps_check._scan_control_names(self.base / "empty-dir", "r", None), [])
+        write(repo / "bigger" / "keep", "x")
+        for i in range(8):
+            write(repo / "many" / f"n{9 - i}\n", "x")  # enough names that a set's own order would not be sorted by chance
+        found = deps_check._scan_control_names(repo, "r", None)
+        self.assertEqual([f.crate for f in found], sorted(f.crate for f in found))
+
+    def test_sw_218_a_case_collision_names_the_overlay_directory_by_its_path_in_the_repository(self) -> None:
+        repo = _git_repo(self.base / "repo", {"sub/deps/roots.toml": "schema = 1\n", ".github/CODEOWNERS": "* @x\n"})
+        blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=b"x", capture_output=True, check=True).stdout.decode().strip()
+        subprocess.run(["git", "-C", str(repo), "update-index", "--add", "--cacheinfo", f"100644,{blob},Sub/deps/evil"], check=True)
+        root = deps_check.Root("ov", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {}, overlay_repo=repo, overlay_dir=repo / "sub" / "deps")
+        found = [f for f in deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE) if f.code == "case-collision"]
+        self.assertEqual([f.crate for f in found], ["Sub/deps/evil"])
+        self.assertIn("the overlay sub/deps/ (sub/deps/)", found[0].message)
+        # A first-party member is checked the same way, and a repository that is not a checkout has no index to read.
+        root2 = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {"sub/deps": "m"})
+        found = [f for f in deps_check.scan_static(_bare_policy(), root2, repo, TODAY_DATE) if f.code == "case-collision"]
+        self.assertEqual([f.crate for f in found], ["Sub/deps/evil"])
+        self.assertIn("first-party member m (sub/deps/)", found[0].message)
+        export = self.base / "export"
+        write(export / "sub" / "deps" / "roots.toml", "schema = 1\n")
+        write(export / ".github" / "CODEOWNERS", "* @x\n")
+        self.assertEqual([f.code for f in deps_check.scan_static(_bare_policy(), root, export, TODAY_DATE) if f.code in ("case-collision", "git-unreadable")], [])
+        (export / ".git").mkdir()
+        self.assertEqual([f.code for f in deps_check.scan_static(_bare_policy(), root, export, TODAY_DATE) if f.code in ("case-collision", "git-unreadable")], ["git-unreadable"])
 
 
 if __name__ == "__main__":

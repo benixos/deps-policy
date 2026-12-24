@@ -14,7 +14,7 @@ schema = 1
 id = "DEP-1"
 title = "default deny: name, exact version and lock checksum; scopes; privileged features; path crates; symlinks"
 required = true
-codes = ["unlisted", "checksum-mismatch", "scope-unlisted", "features-unruled", "features-unlisted", "path-not-first-party", "path-outside-repo", "symlink", "lock-mismatch", "source-unavailable"]
+codes = ["unlisted", "checksum-mismatch", "scope-unlisted", "features-unruled", "features-unlisted", "path-not-first-party", "path-outside-repo", "symlink", "lock-mismatch", "source-unavailable", "unsafe-path-name"]
 functions = []
 
 [[rule]]
@@ -63,14 +63,14 @@ functions = ["_parse_artifact", "_ratchet_budgets", "_old_budgets"]
 id = "DEP-9"
 title = "fail closed: no lock, no resolution, unreadable inputs, counted targets, cargo is handed only plain triples"
 required = true
-codes = ["lock-missing", "lock-unreadable", "cargo-tree-failed", "manifest-unreadable", "repo-missing"]
+codes = ["lock-missing", "lock-unreadable", "cargo-tree-failed", "manifest-unreadable", "repo-missing", "git-unreadable"]
 functions = ["_targets", "run_cargo_tree"]
 
 [[rule]]
 id = "CODEOWNERS"
 title = "every first-party member (and an overlay's deps/) is covered by CODEOWNERS, with GitHub semantics"
 required = true
-codes = ["codeowners"]
+codes = ["codeowners", "case-collision"]
 functions = []
 
 # A new group of first-party rules (an owner allow-list, a crate-name rule, limits on the owner check's HTTP options) belongs

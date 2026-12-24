@@ -951,12 +951,6 @@ old = "        if proc_macro:\n            node.scope = \"proc-macro\""
 new = "        if False:\n            node.scope = \"proc-macro\""
 
 [[mutant]]
-id = "DEP-6/proc-macro-never-detected"
-rule = "DEP-6"
-old = "proc_macro = \"proc-macro\" in groups"
-new = "proc_macro = False"
-
-[[mutant]]
 id = "DEP-6/dependency-kind-build-ignored"
 rule = "DEP-6"
 old = "kind = \"build\" if \"build\" in stripped else (\"dev\" if \"dev\" in stripped else \"normal\")"
@@ -1894,18 +1888,6 @@ old = "rules.append((parts[0], parts[1:]))"
 new = "rules.append((parts[0], parts[1:] or [\"@x\"]))"
 
 [[mutant]]
-id = "CODEOWNERS/overlay-coverage-not-checked"
-rule = "CODEOWNERS"
-old = "if root.overlay_dir is not None:\n            rel ="
-new = "if False:\n            rel ="
-
-[[mutant]]
-id = "CODEOWNERS/member-walk-follows-symlink-dir"
-rule = "CODEOWNERS"
-old = "if not base.is_dir() or base.is_symlink():\n        return []"
-new = "if not base.is_dir():\n        return []"
-
-[[mutant]]
 id = "CODEOWNERS/member-walk-scans-skip-dirs"
 rule = "CODEOWNERS"
 old = "dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)\n        for name in sorted(filenames):\n            out.append"
@@ -2618,12 +2600,6 @@ id = "OVERLAY/overlay-ratchet-not-in-its-repo"
 rule = "OVERLAY"
 old = "_ratchet_budgets(ov.dir / \"budgets.toml\", mine, base,"
 new = "_ratchet_budgets(policy.policy_dir / \"budgets.toml\", mine, base,"
-
-[[mutant]]
-id = "OVERLAY/overlay-codeowners-rel-fallback"
-rule = "OVERLAY"
-old = "if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME"
-new = "if False else OVERLAY_DIRNAME"
 
 [[mutant]]
 id = "POLICY/bool-accepted-as-int"
@@ -3596,3 +3572,478 @@ id = "POLICY/first-party-doc-key"
 rule = "POLICY"
 old = "_only(doc, {\"schema\", \"crate\", \"allowed_owner_teams\", \"allowed_owner_users\"}, FIRST_PARTY_FILE)"
 new = "_only(doc, {\"schema\", \"crate\", \"allowed_owner_teams\", \"allowed_owner_users\", \"x\"}, FIRST_PARTY_FILE)"
+
+[[mutant]]
+id = "DEP-6/proc-macro-never-detected"
+rule = "DEP-6"
+old = "    pm = rest.startswith(_PROC_MACRO_MARK)"
+new = "    pm = False"
+
+[[mutant]]
+id = "DEP-6/proc-macro-marker-not-a-prefix"
+rule = "DEP-6"
+old = "    pm = rest.startswith(_PROC_MACRO_MARK)"
+new = "    pm = _PROC_MACRO_MARK in rest"
+
+[[mutant]]
+id = "CODEOWNERS/overlay-coverage-not-checked"
+rule = "CODEOWNERS"
+old = "if root.overlay_dir is not None:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            if not codeowners_covers("
+new = "if False:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            if not codeowners_covers("
+
+[[mutant]]
+id = "CODEOWNERS/overlay-case-collision-not-checked"
+rule = "CODEOWNERS"
+old = "if root.overlay_dir is not None:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            owned.append("
+new = "if False:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            owned.append("
+
+[[mutant]]
+id = "OVERLAY/overlay-codeowners-rel-fallback"
+rule = "OVERLAY"
+old = "if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            if not codeowners_covers("
+new = "if False else OVERLAY_DIRNAME\n            if not codeowners_covers("
+
+[[mutant]]
+id = "OVERLAY/overlay-case-collision-rel-fallback"
+rule = "OVERLAY"
+old = "if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            owned.append("
+new = "if False else OVERLAY_DIRNAME\n            owned.append("
+
+[[mutant]]
+id = "CODEOWNERS/member-walk-follows-symlink-dir"
+rule = "CODEOWNERS"
+old = "if not base.is_dir() or base.is_symlink():\n        return sorted(set(out))"
+new = "if not base.is_dir():\n        return sorted(set(out))"
+
+[[mutant]]
+id = "CODEOWNERS/member-files-without-tracked-names"
+rule = "CODEOWNERS"
+old = "out = list(_under(tracked, rel_dir)) if tracked else []"
+new = "out = []"
+
+[[mutant]]
+id = "CODEOWNERS/member-files-tracked-not-deduplicated"
+rule = "CODEOWNERS"
+old = "return sorted(set(out))\n    for dirpath"
+new = "return sorted(out)\n    for dirpath"
+
+[[mutant]]
+id = "CODEOWNERS/tracked-under-by-prefix-only"
+rule = "CODEOWNERS"
+old = "return [p for p in tracked if d in (\"\", \".\") or p.startswith(d + \"/\")]"
+new = "return [p for p in tracked if d in (\"\", \".\") or p.startswith(d)]"
+
+[[mutant]]
+id = "CODEOWNERS/tracked-under-root-nothing"
+rule = "CODEOWNERS"
+old = "return [p for p in tracked if d in (\"\", \".\") or p.startswith(d + \"/\")]"
+new = "return [p for p in tracked if p.startswith(d + \"/\")]"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-by-lower"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", path).casefold()"
+new = "unicodedata.normalize(\"NFD\", path).lower()"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-without-normalising-first"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path).casefold())"
+new = "unicodedata.normalize(\"NFD\", path.casefold())"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-without-normalising-after"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path).casefold())"
+new = "unicodedata.normalize(\"NFD\", path).casefold()"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-not-caseless"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path).casefold())"
+new = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path))"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-exact-spelling-counted"
+rule = "CODEOWNERS"
+old = "        if p == d or p.startswith(d + \"/\"):\n            continue"
+new = "        if False:\n            continue"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-exact-dir-itself-counted"
+rule = "CODEOWNERS"
+old = "        if p == d or p.startswith(d + \"/\"):\n            continue"
+new = "        if p.startswith(d + \"/\"):\n            continue"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-only-inside"
+rule = "CODEOWNERS"
+old = "if kp == kd or kp.startswith(kd + \"/\"):"
+new = "if kp.startswith(kd + \"/\"):"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-only-the-dir"
+rule = "CODEOWNERS"
+old = "if kp == kd or kp.startswith(kd + \"/\"):"
+new = "if kp == kd:"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-by-prefix"
+rule = "CODEOWNERS"
+old = "if kp == kd or kp.startswith(kd + \"/\"):"
+new = "if kp == kd or kp.startswith(kd):"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-unsorted"
+rule = "CODEOWNERS"
+old = "    return sorted(out)\n\n\ndef _under"
+new = "    return out\n\n\ndef _under"
+
+[[mutant]]
+id = "CODEOWNERS/case-collision-never-reported"
+rule = "CODEOWNERS"
+old = "    if tracked:\n        owned = ["
+new = "    if False:\n        owned = ["
+
+[[mutant]]
+id = "CODEOWNERS/case-collision-first-party-members-skipped"
+rule = "CODEOWNERS"
+old = "owned = [(rel_dir, f\"first-party member {name}\") for rel_dir, name in sorted(root.first_party.items())]"
+new = "owned = []"
+
+[[mutant]]
+id = "DEP-9/git-error-read-as-no-tracked-names"
+rule = "DEP-9"
+old = "        tracked = None\n        f.append(Finding(\"git-unreadable\""
+new = "        tracked = None\n        raise\n        f.append(Finding(\"git-unreadable\""
+
+[[mutant]]
+id = "DEP-9/git-checkout-detected-by-dot-git"
+rule = "DEP-9"
+old = "is_checkout = os.path.lexists(repo / \".git\")"
+new = "is_checkout = False"
+
+[[mutant]]
+id = "DEP-9/git-checkout-detected-by-dot-git-dir-only"
+rule = "DEP-9"
+old = "is_checkout = os.path.lexists(repo / \".git\")"
+new = "is_checkout = (repo / \".git\").is_dir()"
+
+[[mutant]]
+id = "DEP-9/git-listing-quoted"
+rule = "DEP-9"
+old = "\"ls-files\", \"-z\", \"--cached\""
+new = "\"ls-files\", \"--cached\""
+
+[[mutant]]
+id = "DEP-9/git-listing-index-only-dropped"
+rule = "DEP-9"
+old = "\"ls-files\", \"-z\", \"--cached\""
+new = "\"ls-files\", \"-z\""
+
+[[mutant]]
+id = "DEP-9/git-env-kept"
+rule = "DEP-9"
+old = "if k not in (\"GIT_DIR\", \"GIT_WORK_TREE\", \"GIT_INDEX_FILE\", \"GIT_COMMON_DIR\")}"
+new = "}"
+
+[[mutant]]
+id = "DEP-9/git-env-index-file-kept"
+rule = "DEP-9"
+old = "\"GIT_WORK_TREE\", \"GIT_INDEX_FILE\", \"GIT_COMMON_DIR\")}"
+new = "\"GIT_WORK_TREE\", \"GIT_COMMON_DIR\")}"
+
+[[mutant]]
+id = "DEP-9/git-locale-not-c"
+rule = "DEP-9"
+old = "env[\"LC_ALL\"] = \"C\""
+new = "pass"
+
+[[mutant]]
+id = "DEP-9/git-fsmonitor-on"
+rule = "DEP-9"
+old = "[\"git\", \"-c\", \"core.fsmonitor=false\", \"-C\", str(repo),"
+new = "[\"git\", \"-C\", str(repo),"
+
+[[mutant]]
+id = "DEP-9/git-failure-in-a-checkout-passes"
+rule = "DEP-9"
+old = "    if proc.returncode != 0:\n        if is_checkout:"
+new = "    if proc.returncode != 0 and False:\n        if is_checkout:"
+
+[[mutant]]
+id = "DEP-9/git-not-runnable-in-a-checkout-passes"
+rule = "DEP-9"
+old = "    except OSError as exc:\n        if is_checkout:"
+new = "    except OSError as exc:\n        if False:"
+
+[[mutant]]
+id = "DEP-9/git-export-reads-as-checkout"
+rule = "DEP-9"
+old = "            raise GitError(f\"git ls-files failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()[-300:]}\")\n        return None"
+new = "            raise GitError(f\"git ls-files failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()[-300:]}\")\n        return []"
+
+[[mutant]]
+id = "DEP-9/git-names-not-decoded-from-bytes"
+rule = "DEP-9"
+old = "return [os.fsdecode(b) for b in proc.stdout.split(b\"\\0\") if b]"
+new = "return [b.decode(\"utf-8\", \"ignore\") for b in proc.stdout.split(b\"\\0\") if b]"
+
+[[mutant]]
+id = "DEP-9/git-names-empty-kept"
+rule = "DEP-9"
+old = "return [os.fsdecode(b) for b in proc.stdout.split(b\"\\0\") if b]"
+new = "return [os.fsdecode(b) for b in proc.stdout.split(b\"\\0\")]"
+
+[[mutant]]
+id = "DEP-1/control-name-newline-only"
+rule = "DEP-1"
+old = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f\\x7f]\")"
+new = "_CONTROL_RE = re.compile(r\"[\\n]\")"
+
+[[mutant]]
+id = "DEP-1/control-name-del-allowed"
+rule = "DEP-1"
+old = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f\\x7f]\")"
+new = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f]\")"
+
+[[mutant]]
+id = "DEP-1/control-name-tab-allowed"
+rule = "DEP-1"
+old = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f\\x7f]\")"
+new = "_CONTROL_RE = re.compile(r\"[\\x00-\\x08\\x0a-\\x1f\\x7f]\")"
+
+[[mutant]]
+id = "DEP-1/control-name-in-tracked-skipped"
+rule = "DEP-1"
+old = "    for p in tracked or []:\n        if _CONTROL_RE.search(p):"
+new = "    for p in []:\n        if _CONTROL_RE.search(p):"
+
+[[mutant]]
+id = "DEP-1/control-name-in-tree-skipped"
+rule = "DEP-1"
+old = "                bad.add((d / name).relative_to(repo).as_posix())"
+new = "                pass"
+
+[[mutant]]
+id = "DEP-1/control-name-in-files-skipped"
+rule = "DEP-1"
+old = "for name in [*dirnames, *filenames]:"
+new = "for name in [*dirnames]:"
+
+[[mutant]]
+id = "DEP-1/control-name-in-dirs-skipped"
+rule = "DEP-1"
+old = "for name in [*dirnames, *filenames]:"
+new = "for name in [*filenames]:"
+
+[[mutant]]
+id = "DEP-1/control-name-walk-enters-skip-dirs"
+rule = "DEP-1"
+old = "        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)\n    for p in tracked"
+new = "        dirnames[:] = sorted(dirnames)\n    for p in tracked"
+
+[[mutant]]
+id = "DEP-1/control-name-never-reported"
+rule = "DEP-1"
+code = "unsafe-path-name"
+old = "        for p in sorted(bad)\n    ]"
+new = "        for p in []\n    ]"
+
+[[mutant]]
+id = "DEP-1/control-name-findings-unsorted"
+rule = "DEP-1"
+old = "        for p in sorted(bad)\n    ]"
+new = "        for p in list(bad)\n    ]"
+
+[[mutant]]
+id = "DEP-9/tree-verify-dropped"
+rule = "DEP-9"
+old = "    nodes = parse_tree(proc.stdout)\n    verify_path_nodes(nodes)"
+new = "    nodes = parse_tree(proc.stdout)"
+
+[[mutant]]
+id = "DEP-9/tree-verify-name-unchecked"
+rule = "DEP-9"
+old = "if name != n.name or (ver is not None and ver != n.version):"
+new = "if (ver is not None and ver != n.version):"
+
+[[mutant]]
+id = "DEP-9/tree-verify-version-unchecked"
+rule = "DEP-9"
+old = "if name != n.name or (ver is not None and ver != n.version):"
+new = "if name != n.name:"
+
+[[mutant]]
+id = "DEP-9/tree-verify-version-required"
+rule = "DEP-9"
+old = "if name != n.name or (ver is not None and ver != n.version):"
+new = "if name != n.name or ver != n.version:"
+
+[[mutant]]
+id = "DEP-9/tree-verify-cached-by-directory-only-first"
+rule = "DEP-9"
+old = "        if d not in seen:"
+new = "        if True:"
+
+[[mutant]]
+id = "DEP-9/tree-verify-nonstring-name-accepted"
+rule = "DEP-9"
+old = "seen[d] = (name if isinstance(name, str) else \"\", ver if isinstance(ver, str) else None)"
+new = "seen[d] = (name, ver)"
+
+[[mutant]]
+id = "DEP-9/tree-verify-path-nodes-only"
+rule = "DEP-9"
+old = "        if not n.is_path:\n            continue\n        d = n.path or \"\""
+new = "        if False:\n            continue\n        d = n.path or \"\""
+
+[[mutant]]
+id = "DEP-9/tree-line-features-first"
+rule = "DEP-9"
+old = "_TREE_FORMAT = \"{f}|{p}|\""
+new = "_TREE_FORMAT = \"{p}|{f}|\""
+
+[[mutant]]
+id = "DEP-9/tree-line-closing-bar-dropped"
+rule = "DEP-9"
+old = "_TREE_FORMAT = \"{f}|{p}|\""
+new = "_TREE_FORMAT = \"{f}|{p}\""
+
+[[mutant]]
+id = "DEP-9/tree-features-may-hold-space"
+rule = "DEP-9"
+old = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|\\s]*)\\|(?P<pkg>.*)$\")"
+new = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|]*)\\|(?P<pkg>.*)$\")"
+
+[[mutant]]
+id = "DEP-9/tree-package-text-single-line-only"
+rule = "DEP-9"
+old = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|\\s]*)\\|(?P<pkg>.*)$\")"
+new = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|\\s]*)\\|(?P<pkg>.*?)$\")"
+
+[[mutant]]
+id = "DEP-9/tree-version-may-hold-parens"
+rule = "DEP-9"
+old = "(?P<ver>[^\\s|()]+)"
+new = "(?P<ver>[^\\s]+)"
+
+[[mutant]]
+id = "DEP-9/tree-version-may-hold-bar"
+rule = "DEP-9"
+old = "(?P<ver>[^\\s|()]+)"
+new = "(?P<ver>[^\\s()]+)"
+
+[[mutant]]
+id = "DEP-9/tree-name-wider"
+rule = "DEP-9"
+old = "(?P<name>[A-Za-z0-9_\\-]+) v"
+new = "(?P<name>[^ ]+) v"
+
+[[mutant]]
+id = "DEP-9/tree-seen-marker-kept-in-source"
+rule = "DEP-9"
+old = "if pkg_text.endswith(\"| (*)\"):"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-9/tree-seen-marker-length"
+rule = "DEP-9"
+old = "pkg_text = pkg_text[:-5]"
+new = "pkg_text = pkg_text[:-4]"
+
+[[mutant]]
+id = "DEP-9/tree-closing-bar-optional"
+rule = "DEP-9"
+old = "    elif pkg_text.endswith(\"|\"):\n            pkg_text = pkg_text[:-1]\n        else:\n            fm = None"
+new = "    else:\n            pass"
+
+[[mutant]]
+id = "DEP-9/tree-split-by-lines-api"
+rule = "DEP-9"
+old = "for raw in text.split(\"\\n\"):"
+new = "for raw in text.splitlines():"
+
+[[mutant]]
+id = "DEP-9/tree-prefix-any-depth"
+rule = "DEP-9"
+old = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── ))?\")"
+new = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── )?)\")"
+
+[[mutant]]
+id = "DEP-9/tree-prefix-one-level"
+rule = "DEP-9"
+old = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── ))?\")"
+new = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )?(?:├── |└── ))?\")"
+
+[[mutant]]
+id = "DEP-9/tree-prefix-without-branch-marks"
+rule = "DEP-9"
+old = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── ))?\")"
+new = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── ))?\")"
+
+[[mutant]]
+id = "DEP-9/tree-depth-from-three-columns"
+rule = "DEP-9"
+old = "depth = pm_.end() // 4"
+new = "depth = pm_.end() // 3"
+
+[[mutant]]
+id = "DEP-9/tree-features-split-keeps-empty"
+rule = "DEP-9"
+old = "feats = [f for f in fm.group(\"feat\").split(\",\") if f]"
+new = "feats = fm.group(\"feat\").split(\",\")"
+
+[[mutant]]
+id = "DEP-9/tree-source-needs-open-paren"
+rule = "DEP-9"
+old = "or not rest.startswith(\" (\") or not rest.endswith(\")\"):"
+new = "or not rest.endswith(\")\"):"
+
+[[mutant]]
+id = "DEP-9/tree-source-needs-close-paren"
+rule = "DEP-9"
+old = "or not rest.startswith(\" (\") or not rest.endswith(\")\"):"
+new = "or not rest.startswith(\" (\"):"
+
+[[mutant]]
+id = "DEP-9/tree-source-minimum-length"
+rule = "DEP-9"
+old = "if len(rest) < 4 or not"
+new = "if len(rest) < 3 or not"
+
+[[mutant]]
+id = "DEP-9/tree-source-trailing-text-tolerated"
+rule = "DEP-9"
+old = "    if len(rest) < 4 or not rest.startswith(\" (\") or not rest.endswith(\")\"):\n        raise RuntimeError(f\"unparseable package text after the version: {rest!r}\")\n    return pm, rest[2:-1]"
+new = "    return pm, rest[2:-1] if rest.startswith(\" (\") and rest.endswith(\")\") else None"
+
+[[mutant]]
+id = "DEP-9/tree-source-keeps-the-parens"
+rule = "DEP-9"
+old = "return pm, rest[2:-1]"
+new = "return pm, rest[1:]"
+
+[[mutant]]
+id = "DEP-9/tree-source-drops-last-char"
+rule = "DEP-9"
+old = "return pm, rest[2:-1]"
+new = "return pm, rest[2:-2]"
+
+[[mutant]]
+id = "DEP-9/tree-absolute-posix-path-unrecognised"
+rule = "DEP-9"
+old = "_ABS_PATH_RE = re.compile(r\"^(?:/|[A-Za-z]:[\\\\/])\")"
+new = "_ABS_PATH_RE = re.compile(r\"^(?:[A-Za-z]:[\\\\/])\")"
+
+[[mutant]]
+id = "DEP-9/tree-absolute-windows-path-unrecognised"
+rule = "DEP-9"
+old = "_ABS_PATH_RE = re.compile(r\"^(?:/|[A-Za-z]:[\\\\/])\")"
+new = "_ABS_PATH_RE = re.compile(r\"^(?:/)\")"
+
+[[mutant]]
+id = "DEP-9/tree-source-matched-not-anchored"
+rule = "DEP-9"
+old = "_ABS_PATH_RE = re.compile(r\"^(?:/|[A-Za-z]:[\\\\/])\")"
+new = "_ABS_PATH_RE = re.compile(r\"(?:/|[A-Za-z]:[\\\\/])\")"
