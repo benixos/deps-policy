@@ -447,6 +447,36 @@ old = "(r.versions is None or version in r.versions)"
 new = "(not r.versions or version in r.versions)"
 
 [[mutant]]
+id = "NATIVE/ruling-version-by-prefix"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "(r.versions is None or any(version.startswith(v) for v in r.versions))"
+
+[[mutant]]
+id = "NATIVE/ruling-version-by-suffix"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "(r.versions is None or any(version.endswith(v) for v in r.versions))"
+
+[[mutant]]
+id = "NATIVE/ruling-version-stripped"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "(r.versions is None or version.strip() in r.versions)"
+
+[[mutant]]
+id = "NATIVE/ruling-name-case-folded"
+rule = "NATIVE"
+old = "fnmatch.fnmatchcase(name, r.name)"
+new = "fnmatch.fnmatchcase(name.lower(), r.name.lower())"
+
+[[mutant]]
+id = "NATIVE/ruling-name-matched-by-prefix"
+rule = "NATIVE"
+old = "fnmatch.fnmatchcase(name, r.name)"
+new = "name.startswith(r.name.rstrip(\"*\"))"
+
+[[mutant]]
 id = "NATIVE/ruling-name-exact-not-glob"
 rule = "NATIVE"
 old = "fnmatch.fnmatchcase(name, r.name)"

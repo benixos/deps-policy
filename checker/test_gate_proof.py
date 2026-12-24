@@ -4466,6 +4466,11 @@ class ClosureUnits(unittest.TestCase):
         self.assertIsNotNone(match([rule("ring")], "ring", "9.9.9"))  # no list: every version
         self.assertIsNone(match([rule("ring")], "ringo", "1.0.0"))
         self.assertEqual(match([rule("*"), rule("a")], "a", "1").name, "*")  # the first rule that matches
+        # Names are case-sensitive, as crate names are on the registry.
+        self.assertIsNone(match([rule("Ring")], "ring", "1"))
+        self.assertIsNone(match([rule("ring")], "RING", "1"))
+        self.assertIsNone(match([rule("ZLIB*")], "zlibish-sys", "1"))
+        self.assertIsNotNone(match([rule("Ring")], "Ring", "1"))
 
     def test_sw_61_native_detection_by_name_links_build_dependencies_and_files(self) -> None:
         policy = _bare_policy()
@@ -5589,6 +5594,37 @@ class OverlayRules(unittest.TestCase):
             deps_check.load_policy(self.pol, [with_ov])
         self.assertIn("unknown root 'ovx'", str(ctx.exception))
         self.assertGreater(len(pub.roots), 0)
+
+    def test_sw_132_an_overlay_reached_through_a_symlink_or_a_dot_dot_is_the_directory_it_really_is(self) -> None:
+        # The overlay directory is resolved before anything is read or recorded, so a path that goes through a symlink, or
+        # through `..` after a symlink (which the shell and the file system read differently from a text-only cleanup), is
+        # the real directory. The test builds its own links, so it does not depend on where the temporary directory lives.
+        real = (self.base / "real-repo").resolve()
+        write(real / "deps" / "roots.toml", "schema = 1\n" + self.root())
+        write(real / "deps" / "budgets.toml", "schema = 1\n")
+        (real / "inner").mkdir()
+        via = self.base / "via"
+        via.symlink_to(real, target_is_directory=True)
+        hop = self.base / "hop"
+        hop.symlink_to(real / "inner", target_is_directory=True)
+        for label, arg in {
+            "through a symlinked parent": via / "deps",
+            "through a symlink and then ..": self.base / "hop" / ".." / "deps",
+            "with a dot and a doubled slash": Path(f"{real}/./deps/../deps"),
+        }.items():
+            with self.subTest(label):
+                policy = deps_check.load_policy(self.pol, [arg])
+                ov = policy.overlays[0]
+                self.assertEqual(ov.dir, real / "deps")
+                self.assertEqual(ov.repo, real)
+                self.assertEqual(policy.roots["ov"].overlay_dir, real / "deps")
+                self.assertEqual(policy.roots["ov"].overlay_repo, real)
+        # A symlink that is the directory itself is still never read through.
+        link = self.base / "deps"
+        link.symlink_to(real / "deps", target_is_directory=True)
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol, [link])
+        self.assertIn("symlinked overlay directory", str(ctx.exception))
 
     def test_sw_130_generate_deny_never_writes_an_overlays_names_into_the_public_file(self) -> None:
         ov = self.write_overlay(self.root())
