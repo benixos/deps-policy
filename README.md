@@ -84,6 +84,11 @@ has lost the ban on that one version, and an entry that has expired stays allowe
 is not allowed anywhere and reports `native-unruled`, not `native-denied`, because its `[[deny]]` entry was replaced by the
 version-pinned `[[allow]]`.
 
+Native rulings (`native.toml`) cannot be expressed in cargo-deny at all, so they are checker-only. For `blake3` and `crc-fast`, the
+Foundation list is what the generated file allows: `blake3` 1.8.7 and 1.8.9 and `crc-fast` 1.9.0 are all allowed there, although
+`native.toml` rules only `blake3` 1.8.7 and `crc-fast` 1.9.0. A repository that locks `blake3` 1.8.9 passes cargo-deny and fails the
+checker (`native-unruled`) until that version is ruled.
+
 ## First-party published crates
 
 A crate the studio publishes on crates.io is first-party, not third-party. `policy/first_party.toml` lists each one by its
@@ -250,7 +255,7 @@ privileged `venue-node` closure.
 Native code found: `ring` 0.17.14 (`links`, a `cc` build-dependency and 152 C/asm files; this is the ruled TLS backend),
 `linux-raw-sys` 0.12.1 and `core-foundation-sys` 0.8.7 (caught by the `-sys` name rule), and `cc` 1.11.2 (caught only
 by the source scan). The last three have **seeded, unruled** entries in `native.toml` for security-engineer to confirm
-under 0.2 row 28. `blake3` is in neither root today. Nothing on the deny list (`zstd-sys`, sqlite, oniguruma, libdbus)
+under 0.2 row 28. `blake3` was in neither root then; storage-kit has since added it, with `crc-fast`, and both are ruled (`native.toml`, 2026-12-24, each pinned to one version). Nothing on the deny list (`zstd-sys`, sqlite, oniguruma, libdbus)
 is present.
 
 ### What `check --mode strict` reports against that baseline
