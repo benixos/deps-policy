@@ -58,6 +58,42 @@ jobs:
           set -eu
           if [ -n "$(git status --porcelain --ignored)" ]; then git status --porcelain --ignored; echo "work tree is not clean"; exit 1; fi
 
+  mutation-sweep-complete:
+    # A shard that never started (a changed matrix, a skipped job) would leave the sweep incomplete and still look green, so
+    # this job needs all of them and counts: exactly the six shards 0/6 to 5/6 must have run and passed.
+    needs: mutation-sweep
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: All six mutation-sweep shards ran and passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          RESULT: ${{ needs.mutation-sweep.result }}
+        run: |
+          set -eu
+          [ "$RESULT" = success ] || { echo "mutation-sweep: $RESULT"; exit 1; }
+          found=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "success") | .name | select(test("^mutation-sweep \\([0-5]/6\\)$"))] | sort | join(",")')
+          expected="mutation-sweep (0/6),mutation-sweep (1/6),mutation-sweep (2/6),mutation-sweep (3/6),mutation-sweep (4/6),mutation-sweep (5/6)"
+          echo "passed shards: $found"
+          [ "$found" = "$expected" ] || { echo "expected: $expected"; exit 1; }
+
+  audit-equivalents:
+    # Each mutant on the allow-list must still survive: if a test kills one now, its entry is stale and has to go.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit of the mutants listed as equivalent
+        run: scripts/tagging-host-check.sh --steps self,audit
+
   tagging-host-check:
     # The one command the tagging host runs, unsplit, so that "runs where the tag is cut" is proven on every merge and on
     # demand and not assumed. Pull requests run its steps in the two jobs above, in parallel.

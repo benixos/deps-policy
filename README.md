@@ -122,7 +122,9 @@ A gate that is never seen to fail proves nothing. Three things are proven here, 
 - **Equivalent mutants.** Some changes cannot be seen from outside (a second guard that rejects the same inputs). They are listed
   in `checker/equivalent_mutants.toml`, one entry per mutant, by its exact id (no wildcards), with a `reason` of at least a
   sentence and the `fingerprint` of the change `--list` prints. If the code under an entry changes, the fingerprint no longer
-  matches and the sweep stops until the equivalence is judged again. A line that no test executes is never equivalent.
+  matches and the sweep stops until the equivalence is judged again. An entry for a line that no test executes is a harness error
+  (exit 2) in the default run too: that is a missing test, not an equivalent mutant. Allow-listed mutants are not run by default;
+  `--audit-equivalents` runs them and fails if a test now kills one (the entry then has to go).
 - **Bounded, and split for CI.** One traced run of the suite (which is also the unmutated control, and must be green)
   records which test executes which line. A mutant is run only against the tests that execute its line, fastest first, and the
   run stops at the first failure. A hang (a run cut off twice, the second time after four times as long) counts as a kill. Mutants run in
@@ -138,6 +140,7 @@ python3 checker/mutation_sweep.py --rule DEP-4     # one rule (repeatable)
 python3 checker/mutation_sweep.py --mutant 'DEP-8/ceiling-boundary'    # one mutant, e.g. after adding a test for it
 python3 checker/mutation_sweep.py --sample 40 --seed 1                  # 40 mutants, the same 40 every time
 python3 checker/mutation_sweep.py --audit-equivalents   # also run the allow-listed mutants, to find an entry a test now kills
+python3 checker/mutation_sweep.py --only-equivalents    # run only those (CI's audit job: a few minutes)
 ```
 
 Exit codes: 0 every required rule is fully killed; 1 a required mutant survived, or an allow-listed mutant no longer survives;
@@ -163,12 +166,19 @@ scripts/tagging-host-check.sh                              # self-check, suite, 
 scripts/tagging-host-check.sh --src-root ~/src/github.com  # ... and the strict check of every registered root
 ```
 
-It refuses to start unless Python is 3.11 or newer, `cargo` and `git` exist, no registry token is set, no registry credentials are in
-`CARGO_HOME`, and a probe shows `cargo` resolving a registry dependency offline without ever contacting the network. It does not
+It refuses to start (exit 2) unless Python is 3.11 or newer and `cargo` and `git` exist, and unless the host holds nothing that could
+reach a registry with credentials: no `CARGO_REGISTRY_TOKEN` or `CARGO_REGISTRIES_<NAME>_TOKEN`, no credential-provider variable, no non-empty
+`credentials(.toml)` and no `token =` line in `config(.toml)` under `CARGO_HOME`. It also runs a probe: with an empty `CARGO_HOME`
+and a proxy that refuses every connection, `cargo` must fail to resolve a registry dependency with an offline error and without
+printing "Updating crates.io index". That shows `cargo`, started the way the steps start it, stays offline. Every step also passes
+`--offline`/`--locked` itself, and the script exports `CARGO_NET_OFFLINE=true`. What it does not look at: cargo configuration anywhere
+but `CARGO_HOME` (a project or parent-directory `.cargo/config.toml`, `--config` arguments), credential providers named in a config
+file, and the operating system's keychain. The tests for these refusals are in `checker/test_tagging_host_script.py`. It does not
 run `check-first-party --online`: that is the one command that needs the network, and the tagging host is offline. CI runs it, on a
 pull request that changes `policy/first_party.toml`. It runs
 every step even after a failure and exits non-zero if any failed. CI runs the same script: the `test` and `mutation-sweep` jobs
-run its steps in parallel on a pull request, and the `tagging-host-check` job runs the whole command on every merge to `main`.
+run its steps in parallel on a pull request, `mutation-sweep-complete` checks that all six shards ran and passed, `audit-equivalents` runs
+only the allow-listed mutants, and the `tagging-host-check` job runs the whole command on every merge to `main`.
 
 Not covered: the policy data itself (a row removed from `foundation.toml`, `native.toml` or `roots.toml` is a reviewed change, not a
 checker mutation); `cargo`, `git` and the crates.io API behaving as they do today; the strict run on the real line repositories,
