@@ -43,6 +43,10 @@ first_party = [
     { name = "benixos-hearth-apps-order", path = "hearth/crates/hearth-apps-order" },
     { name = "benixos-hearth-device", path = "hearth/crates/hearth-device" },
     { name = "benixos-hearth-host", path = "hearth/crates/hearth-host" },
+    # Two workspace crates of a private repository, in its nested hearth/ workspace. Both are publish = false path crates, so they are listed HERE,
+    # as path members of this root, and not in first_party.toml, which lists only crates published on crates.io (owner-checked online).
+    { name = "benixos-session", path = "hearth/crates/benixos-session" },
+    { name = "casement-appserver-link", path = "hearth/crates/casement-appserver-link" },
     { name = "benixos-venue-exporter", path = "hearth/crates/venue-exporter" },
     { name = "benixos-venue-wire", path = "hearth/crates/venue-wire" },
     { name = "hearth-provider", path = "hearth/crates/hearth-provider" },
