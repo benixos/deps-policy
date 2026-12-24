@@ -1,0 +1,98 @@
+# The studio's own published crates, counted as first-party and not as third-party. A name is first-party only if it is
+# listed here, exactly, and it resolves from crates.io with a Cargo.lock checksum. A look-alike name that is not listed
+# (`slashbuilder-evil`) is an ordinary third-party crate. There is no prefix, wildcard or glob, and an overlay cannot add
+# to this file.
+#
+# What first-party means to the checker:
+#   - the crate is not counted in a consumer's budget (`max`, ceiling) and is not required on the Foundation list;
+#   - its own third-party dependencies still count for the consumer: they are part of the closure. A crate is counted
+#     under its own repository's budget, as a root or an artifact of that repository;
+#   - a listed name from git, a path outside the repository, another registry or a lock entry without a checksum is the
+#     finding `first-party-source`, and is counted and checked as third-party.
+#
+# repo: the public source repository (owner/name), or "private" when that repository is not public (this registry never
+#       names a private repository).
+# owner_team: the crates.io owner team every listed crate must have. The checker is offline, so this is verified by
+#       `python3 checker/deps_check.py check-first-party --online`, which CI runs when this file changes. Adding a crate
+#       here is a reviewed change that first needs the team as an owner on crates.io.
+schema = 1
+
+[[crate]]
+name = "slashbuilder-apps-catalog"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-appserver-proto"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-errand-kit"
+repo = "slash-builder/errand-kit"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-identity-kit"
+repo = "slash-builder/identity-kit"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-message-kit"
+repo = "slash-builder/message-kit"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-presenter-cbor"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-presenter-consent"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-presenter-core"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-presenter-lan"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-presenter-names"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-presenter-spec"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-presenter-trust"
+repo = "private"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-service-kit"
+repo = "slash-builder/service-kit"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-spec-kit"
+repo = "slash-builder/spec-kit"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-storage-kit"
+repo = "slash-builder/storage-kit"
+owner_team = "github:slash-builder:crates"
+
+[[crate]]
+name = "slashbuilder-substrate-kit"
+repo = "slash-builder/substrate-kit"
+owner_team = "github:slash-builder:crates"
