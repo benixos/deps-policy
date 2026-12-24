@@ -73,6 +73,9 @@ required = true
 codes = ["codeowners"]
 functions = []
 
+# A new group of first-party rules (an owner allow-list, a crate-name rule, limits on the owner check's HTTP options) belongs
+# under FIRST-PARTY: list its finding codes and functions here and add the mutants that bend it to checker/mutants.toml. Until
+# it is listed, the sweep stops with exit 2 and names the function that raises, so it cannot be merged unproven.
 [[rule]]
 id = "FIRST-PARTY"
 title = "the studio's published crates: exact names, crates.io release with a lock checksum, owner team"

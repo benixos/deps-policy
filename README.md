@@ -26,6 +26,9 @@ Admission review and the audit of the `benix` root and `venue-node` closures com
 | `deny/deny.toml` | Generated `cargo-deny` 0.20.2 configuration (`[graph]`, `[bans]`, `[bans.build]`, `[sources]`). Do not edit it by hand |
 | `checker/deps_check.py` | The checker. Python 3.11+ standard library only (`tomllib`); needs nothing but `cargo` |
 | `checker/test_gate_proof.py` | Gate-proof suite. Uses synthetic, hermetic fixture repos and runs fully offline |
+| `checker/mutation_sweep.py` | The mutation sweep: deletes or bends each rule of the checker in a scratch copy and requires the suite to fail (see "Proving the gate") |
+| `checker/mutation_rules.toml`, `checker/mutants.toml`, `checker/equivalent_mutants.toml` | The sweep's rule registry, its hand-written mutants, and the reviewed list of mutants no test can tell from the original |
+| `scripts/tagging-host-check.sh` | The one command the tagging host runs, and CI runs the same steps |
 
 ## The rules the checker enforces
 
@@ -88,6 +91,87 @@ Native rulings (`native.toml`) cannot be expressed in cargo-deny at all, so they
 Foundation list is what the generated file allows: `blake3` 1.8.7 and 1.8.9 and `crc-fast` 1.9.0 are all allowed there, although
 `native.toml` rules only `blake3` 1.8.7 and `crc-fast` 1.9.0. A repository that locks `blake3` 1.8.9 passes cargo-deny and fails the
 checker (`native-unruled`) until that version is ruled.
+
+## Proving the gate
+
+A gate that is never seen to fail proves nothing. Three things are proven here, all offline.
+
+1. **Injected cases fail.** `checker/test_gate_proof.py` builds synthetic repositories and injects one fault each: an unlisted
+   crate, a second version, a git source, a build-script crate, a feature that adds crates, a native crate, a vendored path
+   crate, a proc-macro only, a `[patch]`, and many more. Each must fail closed with its own finding code.
+2. **The control is green.** The same fixtures, unmutated, pass `--mode strict` (`test_01`, `test_ov_01`), so a failure above is
+   the injected fault and nothing else.
+3. **Deleting a rule turns the suite red.** `checker/mutation_sweep.py` removes or bends each rule of `deps_check.py`, one change
+   at a time, in a scratch copy, and runs the gate-proof suite against it. The suite has to fail. A change it lets through
+   is a *survivor*: a rule that can disappear without any test noticing.
+
+### What the sweep does
+
+- **Never in place.** `checker/`, `policy/` and `deny/` are copied to a temporary directory, the mutant is written into that copy,
+  and the copy is discarded. The work tree is not touched and no bytecode is left behind. `scripts/tagging-host-check.sh` and CI check
+  that.
+- **Where the mutants come from.** Automatically, from the AST: every `raise PolicyError` and every statement that adds a finding
+  (or a ratchet problem) is deleted, one at a time (`drop-raise:...`, `drop-finding:<code>:...`). That is "delete a rule" taken
+  literally, and it covers a rule the day it is written. By hand, in `checker/mutants.toml`: a comparison inverted or moved by one,
+  a threshold, an operand dropped from a condition, a scan branch skipped, a constant narrowed. Each entry is one exact textual
+  replacement whose `old` text must match once, so the table follows the code.
+- **Per rule.** Every mutant belongs to a rule in `checker/mutation_rules.toml` (DEP-1, DEP-2, DEP-4, DEP-5, DEP-6, DEP-8, DEP-9,
+  NATIVE, CODEOWNERS, FIRST-PARTY, OVERLAY, POLICY, GENERATE-DENY, and CLI, which is reporting and not a gate). The report
+  gives mutants, killed, survived and equivalent per rule. A survivor of a rule marked `required = true` makes the sweep exit 1,
+  and is listed with its exact diff.
+- **Equivalent mutants.** Some changes cannot be seen from outside (a second guard that rejects the same inputs). They are listed
+  in `checker/equivalent_mutants.toml`, one entry per mutant, by its exact id (no wildcards), with a `reason` of at least a
+  sentence and the `fingerprint` of the change `--list` prints. If the code under an entry changes, the fingerprint no longer
+  matches and the sweep stops until the equivalence is judged again. A line that no test executes is never equivalent.
+- **Fast enough to run on every change.** One traced run of the suite (which is also the unmutated control, and must be green)
+  records which test executes which line. A mutant is run only against the tests that execute its line, fastest first, and the
+  run stops at the first failure. A hang counts as a kill. Mutants run in parallel (`--jobs`).
+- **Deterministic.** The same checker and tests give the same report byte for byte. `--sample N --seed S` picks the same subset
+  every time (a quick local look; it is not the gate).
+
+```sh
+python3 checker/mutation_sweep.py                  # the full sweep; exit 0 only if every required rule is fully killed
+python3 checker/mutation_sweep.py --list           # every mutant with its rule, line and fingerprint (runs nothing)
+python3 checker/mutation_sweep.py --rule DEP-4     # one rule (repeatable)
+python3 checker/mutation_sweep.py --mutant 'DEP-8/ceiling-boundary'    # one mutant, e.g. after adding a test for it
+python3 checker/mutation_sweep.py --sample 40 --seed 1                  # 40 mutants, the same 40 every time
+python3 checker/mutation_sweep.py --audit-equivalents   # also run the allow-listed mutants, to find an entry a test now kills
+```
+
+Exit codes: 0 every required rule is fully killed; 1 a required mutant survived, or an allow-listed mutant no longer survives;
+2 the harness is wrong (the control is red, a pattern no longer matches, a finding code or a raising function that no rule claims).
+
+### Adding a rule
+
+A rule without a case that fails when the rule is removed fails the sweep. So when you add a rule to `deps_check.py`:
+
+1. Write the gate-proof case first, in `checker/test_gate_proof.py`: the fixture that breaks the rule, and the finding code or exit
+   code it must produce.
+2. Register what you added in `checker/mutation_rules.toml`: a new finding code under its rule (or a new rule), and a new function that
+   raises `PolicyError` under its rule. Without that, the sweep stops with exit 2 and names the code or the function.
+3. Run `python3 checker/mutation_sweep.py --rule <RULE>`. Its `drop-finding` and `drop-raise` mutants are made for you; add a
+   curated entry to `checker/mutants.toml` for each comparison, threshold or branch that matters.
+4. Every survivor is a case you have not written. Write it. Put a mutant on `equivalent_mutants.toml` only if you can say, in a
+   sentence, why no input can tell it from the original.
+
+### On the tagging host
+
+```sh
+scripts/tagging-host-check.sh                              # self-check, suite, sweep, deny drift, ratchet
+scripts/tagging-host-check.sh --src-root ~/src/github.com  # ... and the strict check of every registered root
+```
+
+It refuses to start unless Python is 3.11 or newer, `cargo` and `git` exist, no registry token is set, no registry credentials are in
+`CARGO_HOME`, and a probe shows `cargo` resolving a registry dependency offline without ever contacting the network. It does not
+run `check-first-party --online`: that is the one command that needs the network, and the tagging host is offline. CI runs it, on a
+pull request that changes `policy/first_party.toml`. It runs
+every step even after a failure and exits non-zero if any failed. CI runs the same script: the `test` and `mutation-sweep` jobs
+run its steps in parallel on a pull request, and the `tagging-host-check` job runs the whole command on every merge to `main`.
+
+Not covered: the policy data itself (a row removed from `foundation.toml`, `native.toml` or `roots.toml` is a reviewed change, not a
+checker mutation); `cargo`, `git` and the crates.io API behaving as they do today; the strict run on the real line repositories,
+which needs their checkouts (`--src-root`); and the Windows targets, which are not counted. Mutation testing shows that the tests notice
+each change it tries, not that no other change would slip through.
 
 ## First-party published crates
 
