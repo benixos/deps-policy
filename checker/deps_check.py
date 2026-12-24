@@ -69,6 +69,9 @@ CRATES_IO_INDEX = "https://github.com/rust-lang/crates.io-index"
 SCOPES = ("runtime", "build", "proc-macro", "dev")
 CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 SKIP_DIRS = frozenset({".git", "target", "node_modules"})
+# The one directory the control-character name scan never enters. target/ and node_modules/ are walked there: in an export
+# (no .git) a newline-named directory under either is still a name `cargo tree` would print raw.
+NAME_SCAN_SKIP_DIRS = frozenset({".git"})
 FORBIDDEN_CONFIG_KEYS = ("source", "patch", "registries", "registry", "paths")
 DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 # Build-dependencies that mean a crate compiles or links native code (overridable in native.toml [detect]).
@@ -1453,14 +1456,16 @@ def _scan_control_names(repo: Path, rid: str, tracked: list[str] | None) -> list
     `cargo tree` prints a directory name raw, so a newline in one turns a single package line into two, and either can
     be made to look like a package the checker trusts. The parse and ``verify_path_nodes`` refuse what they can see; this
     refuses the name itself, from the working tree and from the names git tracks, so that nothing depends on a forged
-    line being caught later. Symlinked directories are listed (os.walk does not enter them)."""
+    line being caught later. Symlinked directories are listed (os.walk does not enter them). Unlike the other scans this one also
+    walks ``target/`` and ``node_modules/`` (never ``.git``): an export has no index to fall back on, and a build directory
+    is the easiest place to plant a name."""
     bad: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(repo):
         d = Path(dirpath)
         for name in [*dirnames, *filenames]:
             if _CONTROL_RE.search(name):
                 bad.add((d / name).relative_to(repo).as_posix())
-        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+        dirnames[:] = sorted(x for x in dirnames if x not in NAME_SCAN_SKIP_DIRS)
     for p in tracked or []:
         if _CONTROL_RE.search(p):
             bad.add(p)
