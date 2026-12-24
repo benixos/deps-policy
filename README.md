@@ -74,6 +74,16 @@ To use the generated `cargo-deny` configuration in a line repository, run
 `cargo deny --offline --locked --config <deps-policy>/deny/deny.toml check bans sources`.
 cargo-deny cannot express checksums, per-artifact exceptions, scopes or budgets, so those stay with the checker.
 
+A T2 exception is therefore wider in `deny/deny.toml` than in the checker. The generated file allows an exception's exact
+`name@version` for every repository that runs it, because cargo-deny cannot scope an allowance by root or artifact: `zstd-sys`
+`2.2.0+zstd.1.6.0` is no longer banned there, although the exception admits it for the `storage-kit` root and its `storage-kit`
+artifact only. The checker's per-root, per-artifact findings (`unlisted`, `exception-scope`, `exception-expired`) on the tagging host
+are the only scoped gate. Two consequences: a repository that runs only `cargo deny --config deny/deny.toml` and not the checker
+has lost the ban on that one version, and an entry that has expired stays allowed in `deny.toml` until it is removed from
+`exceptions.toml` and the file is regenerated (the checker's `exception-expired` is the reminder). Any other `zstd-sys` version
+is not allowed anywhere and reports `native-unruled`, not `native-denied`, because its `[[deny]]` entry was replaced by the
+version-pinned `[[allow]]`.
+
 ## First-party published crates
 
 A crate the studio publishes on crates.io is first-party, not third-party. `policy/first_party.toml` lists each one by its
