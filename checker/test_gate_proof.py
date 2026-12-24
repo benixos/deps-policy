@@ -379,6 +379,65 @@ class GateProof(unittest.TestCase):
         proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture")
         self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
 
+    # 4c / 4d: the two properties the zstd-sys exception's scoping rests on (root and artifact), proved on the checker itself.
+    T2_EXCEPTION = (
+        '[[exception]]\nname = "omega"\nversion = "1.0.0"\nchecksum = "{ck}"\nroot = "{root}"\n'
+        'artifacts = [{artifacts}]\nscopes = ["runtime"]\nallowed_features = []\nreason = "fixture T2"\nruled_by = "test"\nexpires = {exp}'
+    )
+
+    def test_04c_an_exception_for_one_root_is_not_applied_to_another_root(self) -> None:
+        self.add_dep("omega")
+        self.fx.lock()
+        self.fx.budget = 4
+
+        def policy_with_exception_for(root: str) -> None:
+            self.fx.exceptions = [
+                self.T2_EXCEPTION.format(ck=pkgsum("omega", "1.0.0"), root=root, artifacts='"app"', exp=FUTURE)
+            ]
+            self.fx.write_policy()
+            # A second root of the same registry, which is where the exception can name a root that is not the one checked.
+            roots = self.fx.policy / "roots.toml"
+            roots.write_text(
+                roots.read_text()
+                + f'\n[[root]]\nid = "other"\nrepo = "fixture/other"\ntargets = {TARGETS_TOML}\nfirst_party = []\n'
+            )
+
+        # Control: the exception names the root that is checked, so the crate is admitted.
+        policy_with_exception_for("fixture")
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        # The same entry for another root admits nothing here: the crate is unlisted under the root that is checked.
+        policy_with_exception_for("other")
+        self.assertFailsClosed("unlisted", "omega@1.0.0")
+
+    def test_04d_an_exception_crate_in_an_artifact_the_exception_does_not_list_fails(self) -> None:
+        self.add_dep("omega")
+        self.fx.lock()
+        self.fx.budget = 4
+
+        def policy_with_exception_for(artifacts: str) -> None:
+            self.fx.exceptions = [
+                self.T2_EXCEPTION.format(ck=pkgsum("omega", "1.0.0"), root="fixture", artifacts=artifacts, exp=FUTURE)
+            ]
+            self.fx.write_policy()
+            # Two artifacts of one root, both of which contain omega: the default build and the no-default-features build.
+            (self.fx.policy / "budgets.toml").write_text(
+                "schema = 1\n"
+                '[[artifact]]\nid = "app"\nroot = "fixture"\npackage = "app"\nprivileged = true\nbaseline = 4\nceiling = 4\n'
+                '[[artifact]]\nid = "app-core"\nroot = "fixture"\npackage = "app"\nno_default_features = true\nbaseline = 4\nceiling = 4\n'
+            )
+
+        # Control: the exception lists both artifacts the crate is in.
+        policy_with_exception_for('"app", "app-core"')
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        # The exception lists only `app`: the crate is also in `app-core`, which is a finding of its own.
+        policy_with_exception_for('"app"')
+        found = self.assertFailsClosed("exception-scope", "omega@1.0.0")
+        self.assertEqual({f["code"] for f in found}, {"exception-scope"})
+
     # 5
     def test_05_git_source_fails(self) -> None:
         self.add_dep("omega", '{ git = "https://example.invalid/omega.git" }')
