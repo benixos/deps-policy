@@ -12,6 +12,7 @@
 #   self    self-check: Python 3.11+, cargo present, no registry credentials, cargo proven offline
 #   suite   the gate-proof suite (every injected case must fail, the unmutated control must pass)
 #   sweep   the mutation sweep (delete or bend each rule of the checker; the suite must go red every time)
+#   audit   run only the mutants listed as equivalent, to find an entry that a test now kills (not in the default steps)
 #   deny    deny/deny.toml has not drifted from policy/
 #   ratchet budgets only go down against --base (default origin/main)
 #   strict  `check --all --mode strict --scan-native-sources` on the checkouts under --src-root (only with --src-root)
@@ -58,8 +59,8 @@ if [ -z "$steps" ]; then
 fi
 for s in $(printf '%s' "$steps" | tr ',' ' '); do
   case "$s" in
-    self|suite|sweep|deny|ratchet|strict) ;;
-    *) echo "error: unknown step '$s' (self, suite, sweep, deny, ratchet, strict)" >&2; exit 2 ;;
+    self|suite|sweep|audit|deny|ratchet|strict) ;;
+    *) echo "error: unknown step '$s' (self, suite, sweep, audit, deny, ratchet, strict)" >&2; exit 2 ;;
   esac
 done
 want() { case ",$steps," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
@@ -89,11 +90,15 @@ self_check() {
   cargo --version
   command -v git >/dev/null 2>&1 || { echo "refusing: git is not on PATH" >&2; return 1; }
 
-  # A registry token on the host means a cargo command could reach out and publish or fetch with credentials.
-  for v in $(env | sed -n 's/^\(CARGO_REGISTRY_TOKEN\|CARGO_REGISTRIES_[A-Za-z0-9_]*_TOKEN\)=.*/\1/p'); do
-    echo "refusing: $v is set; the tagging host must hold no registry credentials" >&2
+  # A registry token on the host means a cargo command could reach out and publish or fetch with credentials. `grep -E` and
+  # `cut` behave the same on BSD and GNU systems (sed alternation does not).
+  tokens=$(env | grep -E '^(CARGO_REGISTRY_TOKEN|CARGO_REGISTRIES_[A-Za-z0-9_]+_TOKEN|CARGO_.*CREDENTIAL_PROVIDERS?)=' | cut -d= -f1 || true)
+  if [ -n "$tokens" ]; then
+    for v in $tokens; do
+      echo "refusing: $v is set; the tagging host must hold no registry credentials or credential providers" >&2
+    done
     return 1
-  done
+  fi
   home=${CARGO_HOME:-${HOME:-/nonexistent}/.cargo}
   for f in "$home/credentials.toml" "$home/credentials"; do
     if [ -s "$f" ]; then
@@ -101,14 +106,17 @@ self_check() {
       return 1
     fi
   done
-  if [ "$(printf '%s' "${CARGO_NET_OFFLINE}")" != "true" ]; then
-    echo "refusing: CARGO_NET_OFFLINE is not true" >&2
-    return 1
-  fi
+  for f in "$home/config.toml" "$home/config"; do
+    if [ -f "$f" ] && grep -Eq '^[[:space:]]*token[[:space:]]*=' "$f"; then
+      echo "refusing: $f sets a registry token; run on a host (or CARGO_HOME) without one" >&2
+      return 1
+    fi
+  done
 
-  # Prove it rather than assume it: with an empty CARGO_HOME and a proxy that would refuse every connection, resolving a
-  # crates.io dependency must fail as an OFFLINE resolution failure. Cargo printing "Updating crates.io index" would mean it
-  # tried the network.
+  # Prove it rather than assume it: with an empty CARGO_HOME and a proxy that would refuse every connection, a crates.io
+  # dependency must fail to resolve as an OFFLINE failure (the message says so). Cargo printing "Updating crates.io index" or
+  # "Downloading" would mean it tried the network. This shows that cargo, started the way the steps start it, stays offline; it
+  # does not inspect configuration files other than for a token.
   probe=$(mktemp -d "${TMPDIR:-/tmp}/deps-policy-probe.XXXXXX")
   mkdir -p "$probe/src" "$probe/cargo-home"
   printf '[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nnonexistent-offline-probe-crate = "1"\n' >"$probe/Cargo.toml"
@@ -122,7 +130,7 @@ self_check() {
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "cargo is offline (CARGO_NET_OFFLINE=true, no credentials, probe resolved nothing over the network)"
+  echo "cargo stayed offline in the probe; no registry token, credential file or credential provider found"
 }
 
 if ! self_check; then
@@ -146,6 +154,14 @@ if want sweep; then
   [ -z "$jobs" ] || set -- "$@" --jobs "$jobs"
   [ -z "$shard" ] || set -- "$@" --shard "$shard"
   python3 checker/mutation_sweep.py "$@" || fail sweep
+fi
+
+# ---- audit ---------------------------------------------------------------------------------------------------------------
+if want audit; then
+  say "audit of the mutants listed as equivalent (each must still survive)"
+  set --
+  [ -z "$jobs" ] || set -- "$@" --jobs "$jobs"
+  python3 checker/mutation_sweep.py --only-equivalents "$@" || fail audit
 fi
 
 # ---- deny drift ---------------------------------------------------------------------------------------------------------
