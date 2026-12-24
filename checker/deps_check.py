@@ -14,6 +14,8 @@ Subcommands
   generate-deny   write deny/deny.toml for cargo-deny 0.20.2 (--check for drift)
   bom             emit a CycloneDX 1.5 JSON bill of materials with tiers and checksums
   ratchet         prove budgets.toml only ratcheted down against a git ref (fails closed on a bad ref)
+  check-first-party --online
+                  confirm on crates.io that every crate in first_party.toml is owned by the studio team (the only network use)
 
 --overlay <repo>/deps (on every subcommand that reads roots) merges a private repository's own roots.toml, budgets.toml
 and optional skip.toml, so the public registry never names a private repository. See README.md, "Overlays".
@@ -35,7 +37,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +93,17 @@ _TARGET_MAX_LEN = 64
 # An overlay skip may name a date at most this many days after the check date (UTC today): it is the one relaxation a
 # repository can grant itself, so it must be re-dated and re-reviewed.
 OVERLAY_SKIP_MAX_DAYS = 90
+
+# first_party.toml: the studio's own published crates. Each is named exactly (no prefix, no glob) and must be owned on
+# crates.io by this team; `check-first-party --online` is the one place that verifies it.
+FIRST_PARTY_FILE = "first_party.toml"
+FIRST_PARTY_OWNER_TEAM = "github:slash-builder:crates"
+# A crate whose source repository is private lists this word instead of a slug: a public registry never names a private repo.
+FIRST_PARTY_PRIVATE_REPO = "private"
+_CRATE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_LOCK_CHECKSUM_RE = re.compile(r"[0-9a-f]{64}")
+CRATES_IO_API = "https://crates.io/api/v1"
+FIRST_PARTY_USER_AGENT = "deps-policy-check-first-party (https://github.com/benixos/deps-policy)"
 # What a parser can raise on a hostile or broken TOML file besides a syntax error (a 5000-deep array is a RecursionError).
 _TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError, RecursionError)
 
@@ -288,6 +305,15 @@ class SkipEntry:
 
 
 @dataclass
+class FirstPartyCrate:
+    """A crate the studio publishes on crates.io. Counted under its own repository's budget, not a consumer's."""
+
+    name: str
+    repo: str  # owner/name of its public source repository, or FIRST_PARTY_PRIVATE
+    owner_team: str
+
+
+@dataclass
 class Overlay:
     """A private repository's own roots and budgets (--overlay <repo>/deps). It never edits the public registry."""
 
@@ -311,6 +337,7 @@ class Policy:
     skips: list[SkipEntry]
     policy_dir: Path
     overlays: list[Overlay] = field(default_factory=list)
+    first_party_crates: dict[str, FirstPartyCrate] = field(default_factory=dict)
 
 
 def _load_toml(path: Path) -> dict:
@@ -390,6 +417,40 @@ def _parse_skip(s: dict, where: str) -> SkipEntry:
         reason=reason,
         expires=_date(_req(s, "expires", (str, _dt.date), where), where),
     )
+
+
+def _parse_first_party(doc: dict) -> dict[str, FirstPartyCrate]:
+    """The published first-party list. Every entry names one crate exactly; nothing here is a pattern."""
+    _only(doc, {"schema", "crate"}, FIRST_PARTY_FILE)
+    out: dict[str, FirstPartyCrate] = {}
+    spelled: dict[str, str] = {}
+    for i, c in enumerate(_tables(doc, "crate", FIRST_PARTY_FILE)):
+        where = f"{FIRST_PARTY_FILE} crate[{i}]"
+        _only(c, {"name", "repo", "owner_team"}, where)
+        name = _req(c, "name", str, where)
+        if not _CRATE_NAME_RE.fullmatch(name):
+            raise PolicyError(
+                f"{where}: name {name[:70]!r} must be one exact crate name (lowercase letters, digits, '-' and '_'; "
+                "no glob, prefix or wildcard)"
+            )
+        repo = _req(c, "repo", str, where)
+        if repo != FIRST_PARTY_PRIVATE_REPO and not _REPO_SLUG_RE.fullmatch(repo):
+            raise PolicyError(
+                f"{where}: repo {repo[:70]!r} must be a plain <owner>/<name> slug, or {FIRST_PARTY_PRIVATE_REPO!r} "
+                "for a crate whose source repository is private"
+            )
+        team = _req(c, "owner_team", str, where)
+        if team != FIRST_PARTY_OWNER_TEAM:
+            raise PolicyError(f"{where}: owner_team must be {FIRST_PARTY_OWNER_TEAM!r}, got {team[:70]!r}")
+        if name in out:
+            raise PolicyError(f"{where}: duplicate crate {name!r}")
+        # crates.io treats '-' and '_' as one spelling: two entries that differ only there name one crate.
+        norm = name.replace("_", "-")
+        if norm in spelled:
+            raise PolicyError(f"{where}: {name!r} and {spelled[norm]!r} are the same crate name on crates.io")
+        spelled[norm] = name
+        out[name] = FirstPartyCrate(name=name, repo=repo, owner_team=team)
+    return out
 
 
 def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()) -> Policy:
@@ -536,6 +597,11 @@ def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()
             raise PolicyError(f"{where}: unknown root {entry_.root!r}")
         skips.append(entry_)
 
+    # first_party.toml is optional: without it no crate is first-party, which only ever counts more.
+    first_party_crates: dict[str, FirstPartyCrate] = {}
+    if os.path.lexists(policy_dir / FIRST_PARTY_FILE):
+        first_party_crates = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))
+
     public_roots = dict(roots)  # public skip and exception entries were validated against these alone
     loaded: list[Overlay] = []
     for ov in overlays:
@@ -554,6 +620,7 @@ def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()
         skips=skips,
         policy_dir=policy_dir,
         overlays=loaded,
+        first_party_crates=first_party_crates,
     )
 
 
@@ -565,7 +632,7 @@ def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()
 OVERLAY_DIRNAME = "deps"
 OVERLAY_FILES = ("roots.toml", "budgets.toml")
 OVERLAY_OPTIONAL = ("skip.toml",)
-OVERLAY_FORBIDDEN = ("foundation.toml", "exceptions.toml", "native.toml")
+OVERLAY_FORBIDDEN = ("foundation.toml", "exceptions.toml", "native.toml", FIRST_PARTY_FILE)
 # An overlay's `repo` is a plain owner/name slug (it is a label, but it is also what the public-repo claim check compares).
 _REPO_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -616,7 +683,7 @@ def _merge_overlay(
         if os.path.lexists(d / name):
             raise PolicyError(
                 f"{where}: carries {name}; an overlay may hold only {', '.join(OVERLAY_FILES + OVERLAY_OPTIONAL)}. "
-                "The Foundation list, exceptions and native rulings stay in the public registry"
+                "The Foundation list, the first-party crate list, exceptions and native rulings stay in the public registry"
             )
     for name in OVERLAY_FILES + OVERLAY_OPTIONAL:
         if os.path.islink(d / name):
@@ -1141,6 +1208,8 @@ class CrateInfo:
     native_reasons: list[str] = field(default_factory=list)
     has_build_script: bool | None = None
     tier: str = ""
+    # A listed first-party crate that resolved from crates.io with a lock checksum (see published_first_party).
+    first_party: bool = False
 
 
 @dataclass
@@ -1347,6 +1416,24 @@ def _patch_exception(policy: Policy, rid: str, manifest: str, pkg: str) -> Patch
 # --------------------------------------------------------------------------- analysis
 
 
+def published_first_party(policy: Policy, name: str, node_source: str | None, lock_pkgs: list[LockPkg]) -> bool:
+    """Is this resolved crate one of the studio's own published crates?
+
+    Only when its exact name is in first_party.toml, ``cargo tree`` shows no source for it (a git, path or other-registry
+    package always shows one), and the lock records it from crates.io with a checksum (the index's record of a published
+    release). Anything else, including a listed name from git or another registry, is third-party and is reported by
+    ``_check_crate``. Offline this proves where the crate came from, not who owns the name: ``check-first-party --online`` does."""
+    if name not in policy.first_party_crates or node_source is not None:
+        return False
+    lp = _pick_lock(lock_pkgs)
+    return (
+        lp is not None
+        and lp.source in CRATES_IO_SOURCES
+        and lp.checksum is not None
+        and _LOCK_CHECKSUM_RE.fullmatch(lp.checksum) is not None
+    )
+
+
 def analyse_root(
     policy: Policy,
     root: Root,
@@ -1386,11 +1473,16 @@ def analyse_root(
                 paths[n.path] = n.name
                 continue
             k = _key(n)
+            is_fp = published_first_party(policy, n.name, n.source, lock_index.get(k, []))
             info = crates.get(k)
             if info is None:
                 lp = _pick_lock(lock_index.get(k, []))
                 info = CrateInfo(n.name, n.version, lp.source if lp else n.source, lp.checksum if lp else None)
+                info.first_party = is_fp
                 crates[k] = info
+            else:
+                # One name and version reached from two sources is first-party only if every occurrence is.
+                info.first_party = info.first_party and is_fp
             info.scopes.add(n.scope)
             info.features.update(n.features)
             info.proc_macro = info.proc_macro or n.proc_macro
@@ -1427,9 +1519,16 @@ def analyse_root(
                 findings.append(Finding("cargo-tree-failed", root.id, f"artifact {art.id} ({tgt}): {exc}"))
                 continue
             absorb(nodes, art)
-            third = {_key(n) for n in nodes if not n.is_path}
+            # The budget counts third-party crates. A path member and a published first-party crate are not counted, but the
+            # third-party crates beneath a first-party crate are: they are part of this artifact's closure.
+            closure = {_key(n) for n in nodes if not n.is_path}
+            third = {
+                _key(n)
+                for n in nodes
+                if not n.is_path and not published_first_party(policy, n.name, n.source, lock_index.get(_key(n), []))
+            }
             per_target[tgt] = len(third)
-            union |= third
+            union |= closure
         counts[art.id] = per_target
         closures[art.id] = union
         worst = max(per_target.values(), default=0)
@@ -1446,7 +1545,18 @@ def analyse_root(
 
     # Path packages in the resolved graph must be first-party members.
     for abs_path, name in sorted(paths.items()):
-        findings.extend(_check_path_member(root, repo, Path(abs_path).resolve(), f"resolved package {name}"))
+        bad = _check_path_member(root, repo, Path(abs_path).resolve(), f"resolved package {name}")
+        findings.extend(bad)
+        if bad and name in policy.first_party_crates:
+            findings.append(
+                Finding(
+                    "first-party-source",
+                    root.id,
+                    f"{name}: on the first-party list but resolved from a path that is not a member of this repository; "
+                    "only the crates.io release counts as first-party",
+                    name,
+                )
+            )
 
     # Per-crate policy.
     for k in sorted(crates):
@@ -1577,6 +1687,24 @@ def _check_crate(policy: Policy, root: Root, info: CrateInfo, findings: list[Fin
                 )
             )
 
+    fpc = policy.first_party_crates.get(info.name)
+    if fpc is not None:
+        if info.first_party:
+            # The studio's own published crate: not a Foundation entry, and not counted. Source and native code were
+            # checked above; what it depends on is checked as part of the closure.
+            info.tier = "T3" if info.native_reasons else "T0"
+            return
+        findings.append(
+            Finding(
+                "first-party-source",
+                rid,
+                f"{crate} is on the first-party list but resolved from {info.source or 'an unknown source'}"
+                f"{'' if info.checksum else ' with no Cargo.lock checksum'}; only a crates.io release with a lock checksum "
+                "is first-party, so it is counted and checked as third-party code (DEP-1, DEP-5)",
+                crate,
+            )
+        )
+
     entry = policy.foundation.get((info.name, info.version))
     exc = next(
         (x for x in policy.exceptions if x.root == rid and x.name == info.name and x.version == info.version), None
@@ -1690,11 +1818,16 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
 def render_deny(policy: Policy) -> str:
     targets = sorted({t for r in policy.roots.values() for t in r.targets})
     first_party = sorted({n for r in policy.roots.values() for n in r.first_party.values()})
+    # A published first-party crate is allowed by name at any release (it is not a Foundation entry); the checker
+    # still requires crates.io and a lock checksum for it.
+    published = sorted(policy.first_party_crates)
     allow = {}
     for e in policy.foundation.values():
-        allow[(e.name, e.version)] = "T1 Foundation"
+        if e.name not in policy.first_party_crates:
+            allow[(e.name, e.version)] = "T1 Foundation"
     for x in policy.exceptions:
-        allow.setdefault((x.name, x.version), f"T2 exception, expires {x.expires.isoformat()}")
+        if x.name not in policy.first_party_crates:
+            allow.setdefault((x.name, x.version), f"T2 exception, expires {x.expires.isoformat()}")
     build_scripts = sorted(
         {(e.name, e.version) for e in policy.foundation.values() if e.build_script}
         | {(x.name, x.version) for x in policy.exceptions if x.build_script}
@@ -1722,6 +1855,9 @@ def render_deny(policy: Policy) -> str:
     ]
     for name in first_party:
         lines.append(f'    {{ crate = "{name}", reason = "T0 first-party (CODEOWNERS)" }},')
+    for name in published:
+        if name not in first_party:
+            lines.append(f'    {{ crate = "{name}", reason = "first-party published crate (policy/{FIRST_PARTY_FILE})" }},')
     # cargo-deny refuses a crate spec in both `allow` and `skip`, so a name on the skip list is allowed by name here;
     # its exact versions and checksums are still enforced by the checker.
     skipped_names = {s.name for s in policy.skips}
@@ -1831,6 +1967,8 @@ def render_bom(result: RootResult, artifact: str | None) -> dict:
             comp["properties"].append({"name": "benixos:cargo-lock-checksum", "value": info.checksum})
         if info.native_reasons:
             comp["properties"].append({"name": "benixos:native", "value": "; ".join(info.native_reasons)})
+        if info.first_party:
+            comp["properties"].append({"name": "benixos:first-party", "value": "published"})
         components.append(comp)
     refs = {c["bom-ref"] for c in components}
     deps = []
@@ -1939,14 +2077,18 @@ def cmd_check(policy: Policy, args) -> int:
             {
                 "root": root.id,
                 "repo": str(repo),
-                "third_party_crates": len(res.crates),
+                "third_party_crates": sum(1 for c in res.crates.values() if not c.first_party),
+                "first_party_crates": sum(1 for c in res.crates.values() if c.first_party),
                 "artifacts": {a: {"per_target": c, "max": max(c.values(), default=0)} for a, c in res.artifact_counts.items()},
                 "findings": [f.as_dict() for f in res.findings],
             }
         )
         if not args.json:
             print(f"== root {root.id} ({repo})")
-            print(f"   third-party crates (all scopes, counted targets): {len(res.crates)}")
+            print(f"   third-party crates (all scopes, counted targets): {sum(1 for c in res.crates.values() if not c.first_party)}")
+            n_fp = sum(1 for c in res.crates.values() if c.first_party)
+            if n_fp:
+                print(f"   first-party published crates (not counted): {n_fp}")
             for a, c in res.artifact_counts.items():
                 ceiling = next(x.ceiling for x in policy.artifacts if x.id == a)
                 print(f"   artifact {a}: max {max(c.values(), default=0)} / ceiling {ceiling}  {c}")
@@ -1966,14 +2108,16 @@ def cmd_census(policy: Policy, args) -> int:
     out = []
     for root, repo in _resolve_targets(policy, args):
         res = analyse_root(policy, root, repo, today=today, vendor_dir=_vendor(args), scan_native_sources=True)
-        by_scope = {s: sum(1 for c in res.crates.values() if s in c.scopes) for s in SCOPES}
+        third = [c for c in res.crates.values() if not c.first_party]
+        by_scope = {s: sum(1 for c in third if s in c.scopes) for s in SCOPES}
         dups = {}
-        for c in res.crates.values():
+        for c in third:
             dups.setdefault(c.name, set()).add(c.version)
         entry = {
             "root": root.id,
             "repo": str(repo),
-            "third_party_crates_all_scopes": len(res.crates),
+            "third_party_crates_all_scopes": len(third),
+            "first_party_published_crates": sorted(f"{c.name}@{c.version}" for c in res.crates.values() if c.first_party),
             "by_scope": by_scope,
             "artifacts": {a: {"per_target": c, "max": max(c.values(), default=0)} for a, c in res.artifact_counts.items()},
             "duplicates": {n: sorted(v) for n, v in sorted(dups.items()) if len(v) > 1},
@@ -1994,7 +2138,7 @@ def cmd_census(policy: Policy, args) -> int:
                     "artifacts": sorted(c.artifacts),
                     "direct": c.direct,
                 }
-                for c in sorted(res.crates.values(), key=lambda c: (c.name, c.version))
+                for c in sorted(third, key=lambda c: (c.name, c.version))
             ]
         out.append(entry)
     if args.json:
@@ -2050,6 +2194,96 @@ def cmd_bom(policy: Policy, args) -> int:
         sys.stdout.write(text)
     blocking = [f for f in res.findings if f.code in ("cargo-tree-failed", "lock-missing")]
     return EXIT_VIOLATIONS if blocking else EXIT_OK
+
+
+# --------------------------------------------------------------------------- check-first-party (the only network use)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # an API answer that redirects is not an answer
+        return None
+
+
+def _api_base(value: str) -> str:
+    """https only, except a loopback address (so the command can be tested against a local server)."""
+    u = urllib.parse.urlsplit(value)
+    loopback = u.hostname in ("127.0.0.1", "localhost", "::1")
+    if u.scheme != "https" and not (u.scheme == "http" and loopback):
+        raise PolicyError(f"--api-base {value[:80]!r} must be an https URL (http only for a loopback address)")
+    if not u.hostname or u.username or u.password or u.query or u.fragment:
+        raise PolicyError(f"--api-base {value[:80]!r} must be a plain URL with a host and no credentials, query or fragment")
+    return value.rstrip("/")
+
+
+def _owner_teams(base: str, name: str, timeout: float, retries: int, delay: float) -> list[dict]:
+    """GET <base>/crates/<name>/owner_team and return its ``teams`` list. Raises RuntimeError with the reason."""
+    url = f"{base}/crates/{urllib.parse.quote(name, safe='')}/owner_team"
+    opener = urllib.request.build_opener(_NoRedirect)
+    last = "no attempt"
+    for attempt in range(retries + 1):
+        if attempt:
+            time.sleep(delay)
+        req = urllib.request.Request(url, headers={"User-Agent": FIRST_PARTY_USER_AGENT, "Accept": "application/json"})
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                body = resp.read(1_000_001)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code == 404:
+                raise RuntimeError("not published on crates.io (HTTP 404)") from None
+            last = f"HTTP {exc.code}"
+            if exc.code == 429 or exc.code >= 500:
+                continue  # a busy or failing registry is retried, then fails closed
+            raise RuntimeError(last) from None
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            last = f"unreachable ({type(exc).__name__})"
+            continue
+        if len(body) > 1_000_000:
+            raise RuntimeError("answer larger than 1 MB")
+        try:
+            doc = json.loads(body)
+        except (ValueError, RecursionError):
+            raise RuntimeError("answer is not JSON") from None
+        teams = doc.get("teams") if isinstance(doc, dict) else None
+        if not isinstance(teams, list) or not all(isinstance(t, dict) for t in teams):
+            raise RuntimeError("answer has no 'teams' list")
+        return teams
+    raise RuntimeError(last)
+
+
+def cmd_check_first_party(policy: Policy, args) -> int:
+    """Confirm on crates.io that every listed crate exists and is owned by its team. Any failure is exit 1.
+
+    The checker is offline everywhere else. This is the one command that needs the network, and it is explicit: it
+    only runs with --online, so the owner check cannot be mistaken for something the offline gate already proved."""
+    if not args.online:
+        raise PolicyError(
+            "check-first-party asks crates.io who owns each listed crate; pass --online. Every other command is offline"
+        )
+    base = _api_base(args.api_base)
+    if not (args.timeout > 0 and args.retries >= 0 and args.delay >= 0):
+        raise PolicyError("--timeout must be positive, --retries and --delay must not be negative")
+    crates = sorted(policy.first_party_crates.values(), key=lambda c: c.name)
+    if not crates:
+        raise PolicyError(f"{FIRST_PARTY_FILE} lists no crates; nothing to verify")
+    failed = 0
+    for i, c in enumerate(crates):
+        if i:
+            time.sleep(args.delay)
+        try:
+            teams = _owner_teams(base, c.name, args.timeout, args.retries, args.delay)
+        except RuntimeError as exc:
+            print(f"FAIL {c.name}: {exc}")
+            failed += 1
+            continue
+        if any(t.get("login") == c.owner_team and t.get("kind") == "team" for t in teams):
+            print(f"ok   {c.name}: owned by {c.owner_team}")
+        else:
+            owners = sorted(str(t.get("login")) for t in teams) or ["no team"]
+            print(f"FAIL {c.name}: not owned by {c.owner_team} (teams: {', '.join(owners)})")
+            failed += 1
+    print(f"{len(crates)} crate(s) checked, {failed} failed")
+    return EXIT_VIOLATIONS if failed else EXIT_OK
 
 
 def _git(top: Path, *args: str) -> subprocess.CompletedProcess:
@@ -2194,6 +2428,17 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--artifact", help="artifact id from budgets.toml (default: whole root)")
     b.add_argument("--output", "-o")
 
+    fp = sub.add_parser(
+        "check-first-party",
+        help="verify on crates.io that every crate in first_party.toml exists and is owned by github:slash-builder:crates "
+        "(needs --online; the only command that uses the network)",
+    )
+    fp.add_argument("--online", action="store_true", help="required: acknowledge that this command contacts crates.io")
+    fp.add_argument("--api-base", default=CRATES_IO_API, help="crates.io API root (https; http only on loopback, for tests)")
+    fp.add_argument("--timeout", type=float, default=20.0, help="seconds per request")
+    fp.add_argument("--retries", type=int, default=2, help="retries after a timeout, HTTP 429 or a 5xx answer")
+    fp.add_argument("--delay", type=float, default=1.1, help="seconds between requests (crates.io asks for at most one per second)")
+
     r = sub.add_parser(
         "ratchet",
         help="fail if, against a git ref, a ceiling rose, an artifact id was removed or added without ruled_by, "
@@ -2214,6 +2459,7 @@ def main(argv: list[str] | None = None) -> int:
             "generate-deny": cmd_generate_deny,
             "bom": cmd_bom,
             "ratchet": cmd_ratchet,
+            "check-first-party": cmd_check_first_party,
         }[args.cmd](policy, args)
     except PolicyError as exc:
         print(f"policy error: {exc}", file=sys.stderr)
