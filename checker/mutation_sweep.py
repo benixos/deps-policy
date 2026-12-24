@@ -754,7 +754,7 @@ def report(rules: list[Rule], outs: list[Outcome], idx: _Index, equiv: dict[str,
             print(f"  {mid}", file=out)
         exit_code = max(exit_code, EXIT_SURVIVED)
     if not full:
-        print("\nPARTIAL RUN (a rule filter or a sample): this proves nothing about the mutants that were not run.", file=out)
+        print("\nPARTIAL RUN (a rule filter, a shard or a sample): this proves nothing about the mutants that were not run.", file=out)
     return exit_code
 
 
@@ -780,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mutant", action="append", default=[], metavar="ID", help="only this mutant (repeatable): to re-run a survivor after adding a test")
     ap.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8), help="parallel workers (default: min(cpus, 8))")
     ap.add_argument("--timeout", type=int, default=240, help="upper bound in seconds for one mutant's tests (the real limit is 30s plus 5x their time on the unmutated checker)")
+    ap.add_argument("--shard", metavar="K/N", help="only shard K of N (K from 0): every N-th mutant in id order, so N runs together cover them all (CI runs the shards side by side)")
     ap.add_argument("--sample", type=int, metavar="N", help="run only N mutants, chosen with --seed (a quick local look, not the gate)")
     ap.add_argument("--seed", type=int, default=0, help="seed for --sample (default 0); the same seed picks the same mutants")
     ap.add_argument("--show-diff", action="store_true", help="with --list, print each mutant's diff")
@@ -802,10 +803,18 @@ def main(argv: list[str] | None = None) -> int:
         missing = sorted(set(args.mutant) - {m.id for m in mutants})
         if missing:
             raise HarnessError(f"unknown mutant id(s) {missing}")
+        shard = None
+        if args.shard is not None:
+            m = re.fullmatch(r"(\d+)/(\d+)", args.shard)
+            if not m or int(m.group(2)) < 1 or int(m.group(1)) >= int(m.group(2)):
+                raise HarnessError(f"--shard {args.shard!r}: use K/N with 0 <= K < N, for example 0/4")
+            shard = (int(m.group(1)), int(m.group(2)))
+            chosen = [m_ for i, m_ in enumerate(sorted(chosen, key=lambda x: x.id)) if i % shard[1] == shard[0]]
+            chosen.sort(key=lambda x: (x.rule, x.id))
         if args.sample is not None and args.sample < len(chosen):
             picked = set(random.Random(args.seed).sample([m.id for m in chosen], args.sample))
             chosen = [m for m in chosen if m.id in picked]
-        full = not args.rule and not args.mutant and args.sample is None
+        full = not args.rule and not args.mutant and args.sample is None and shard is None
         if args.list:
             list_mutants(rules, chosen, equiv)
             if args.show_diff:

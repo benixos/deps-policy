@@ -273,6 +273,21 @@ class SweepBehaviour(unittest.TestCase):
         self.assertIn("PARTIAL RUN", a.stdout)
         self.assertIn("2", a.stdout.split("total")[1].split()[0])
 
+    def test_shards_together_are_the_whole_sweep_and_a_bad_shard_is_refused(self) -> None:
+        seen: list[str] = []
+        for k in range(2):
+            proc = self.toy.sweep("--shard", f"{k}/2", "--list")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            seen += [line.split()[-1] for line in proc.stdout.splitlines() if "  " in line and line[0] != " " and not line.startswith(("rule", "5", "2", "3"))]
+        whole = [line.split()[-1] for line in self.toy.sweep("--list").stdout.splitlines()[1:6]]
+        self.assertEqual(sorted(seen), sorted(whole))
+        self.assertEqual(len(set(seen)), 5)
+        self.assertIn("PARTIAL RUN", self.toy.sweep("--shard", "0/2").stdout)
+        for bad in ("2/2", "0/0", "x", "1", "-1/2", "1/2/3"):
+            proc = self.toy.sweep("--shard", bad)
+            self.assertEqual(proc.returncode, 2, bad)
+            self.assertIn("--shard", proc.stderr)
+
     def test_a_line_no_test_reaches_survives_without_a_run(self) -> None:
         self.toy.write("checker/mutants.toml", TOY_MUTANTS + '\n[[mutant]]\nid = "R-REQ/clamp"\nrule = "R-REQ"\nold = "min(value, 100)"\nnew = "max(value, 100)"\n')
         proc = self.toy.sweep()
