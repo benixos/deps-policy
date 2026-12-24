@@ -1575,12 +1575,6 @@ old = "raise RuntimeError(f\"unparseable cargo tree line: {raw!r}\")"
 new = "continue"
 
 [[mutant]]
-id = "DEP-9/workspace-closure-error-swallowed"
-rule = "DEP-9"
-old = "except (CargoError, RuntimeError) as exc:\n        findings.append(Finding(\"cargo-tree-failed\", root.id, f\"workspace"
-new = "except (CargoError, RuntimeError) as exc:\n        pass\n        findings.append(Finding(\"cargo-tree-failed\", root.id, f\"workspace"
-
-[[mutant]]
 id = "DEP-9/artifact-closure-error-swallowed"
 rule = "DEP-9"
 old = "                findings.append(Finding(\"cargo-tree-failed\", root.id, f\"artifact {art.id} ({tgt}): {exc}\"))\n                continue"

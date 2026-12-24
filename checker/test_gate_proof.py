@@ -4053,6 +4053,8 @@ class CodeownersSemantics(unittest.TestCase):
         self.assertFalse(owns(rules, "a/b/c"))
         self.assertTrue(owns([("/a/b/", []), ("/a/", ["@x"])], "a/b/c"))  # the later, broader rule wins
         self.assertFalse(owns(rules, "z/y"))  # nothing matches: not owned
+        # A later rule that only the broad reading matches does not un-own a file when it has owners itself.
+        self.assertTrue(owns([("*", ["@x"]), ("/a/*", ["@y"])], "a/b/deep/f"))
         self.assertFalse(owns([("/a/", [])], "a/x"))
         self.assertTrue(owns([("*", ["@x"])], "a/x"))
         # The broad reading of an owner-less rule can un-own a file the narrow reading would grant: fail closed.
@@ -4999,7 +5001,7 @@ class PolicyFiles(unittest.TestCase):
             ("blank reason", x(reason='"   "'), "reason must not be empty"),
             ("unknown root", x(root='"zz"'), "unknown root"),
             ("no artifacts", x(artifacts="[]"), "per artifact"),
-            ("unknown key", x(extra="1"), "unknown key"),
+            ("unknown key", x(x="1"), "unknown key"),
             ("bad date text", x(expires='"2027-01-01xyz"'), "ISO date"),
             ("datetime", x(expires="2027-01-01T00:00:00Z"), "ISO date"),
             ("no date", x(expires=None), "missing required key 'expires'"),
@@ -5853,15 +5855,26 @@ class CliAndBom(unittest.TestCase):
         (self.fx.base / "nothing-here").mkdir()
         self.refuses("check", "--repo", str(self.fx.base / "nothing-here"), needle="cannot infer the root for")
 
-    def test_sw_171_the_root_is_inferred_from_the_remote_or_the_directory_name_and_never_from_a_longer_name(self) -> None:
-        subprocess.run(["git", "init", "-q", str(self.fx.repo)], check=True)
-        subprocess.run(["git", "-C", str(self.fx.repo), "remote", "add", "origin", "https://example.invalid/fixture/repo.git/"], check=True)
-        proc = self.fx.run("check", "--repo", str(self.fx.repo), "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(json.loads(proc.stdout)["roots"][0]["root"], "fixture")
-        subprocess.run(["git", "-C", str(self.fx.repo), "remote", "set-url", "origin", "git@example.invalid:fixture/repo.git"], check=True)
-        proc = self.fx.run("check", "--repo", str(self.fx.repo), "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json")
-        self.assertEqual(json.loads(proc.stdout)["roots"][0]["root"], "fixture")
+    def test_sw_171_the_root_is_inferred_from_the_remote_in_every_spelling_and_not_from_a_longer_name(self) -> None:
+        # The checkout's directory name must not match the root's name, or the name would answer and hide the remote.
+        checkout = self.fx.base / "checkout"
+        self.fx.repo.rename(checkout)
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+
+        def infer(url: str) -> str | None:
+            subprocess.run(["git", "-C", str(checkout), "remote", "remove", "origin"], capture_output=True)
+            subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin", url], check=True)
+            proc = self.fx.run("check", "--repo", str(checkout), "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json")
+            return json.loads(proc.stdout)["roots"][0]["root"] if proc.returncode in (0, 1) and proc.stdout.startswith("{") else None
+
+        for url in (
+            "https://example.invalid/fixture/repo.git", "https://example.invalid/fixture/repo.git/", "https://example.invalid/fixture/repo/",
+            "git@example.invalid:fixture/repo.git", "https://example.invalid/fixture/repo",
+        ):
+            with self.subTest(url):
+                self.assertEqual(infer(url), "fixture")
+        self.assertIsNone(infer("https://example.invalid/fixture/other.git"))
+        self.assertIsNone(infer("https://example.invalid/fixture/repo-extra.git"))
 
     def test_sw_172_a_bom_is_for_one_root_and_a_known_artifact(self) -> None:
         self.refuses("bom", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--artifact", "nope", needle="unknown artifact 'nope' for root 'fixture'")
@@ -5918,6 +5931,26 @@ class CliAndBom(unittest.TestCase):
         )
         self.assertNotIn("timestamp", json.loads(junk.stdout)["metadata"])
         self.assertEqual(deps_check._purl("a", "1.2.3"), "pkg:cargo/a@1.2.3")
+
+
+class OverlayCodeownersPath(unittest.TestCase):
+    def test_sw_180_an_overlay_directory_nested_in_its_repository_is_checked_under_its_own_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="deps-ov-co-") as tmp:
+            repo = Path(tmp).resolve() / "repo"
+            write(repo / "sub" / "deps" / "roots.toml", "schema = 1\n")
+            write(repo / ".github" / "CODEOWNERS", "/deps/ @x\n")  # covers deps/, not sub/deps/
+            root = deps_check.Root("ov", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {}, overlay_repo=repo, overlay_dir=repo / "sub" / "deps")
+            found = deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE)
+            self.assertEqual([(f.code, f.crate) for f in found], [("codeowners", "sub/deps")])
+            write(repo / ".github" / "CODEOWNERS", "/sub/deps/ @x\n")
+            self.assertEqual(deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE), [])
+            # A directory that is not under the checked repository is named plainly.
+            other = Path(tmp).resolve() / "other"
+            write(other / "deps" / "roots.toml", "schema = 1\n")
+            root.overlay_dir = other / "deps"
+            write(repo / ".github" / "CODEOWNERS", "/nothing/ @x\n")
+            found = deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE)
+            self.assertEqual([f.crate for f in found], ["deps"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,31 @@
+# Mutants of checker/deps_check.py that no test can tell from the original, because the checker guards the same case a second
+# way. Each entry names one mutant by its exact id (no wildcards), says why in a sentence, and carries the fingerprint of the
+# change that `python3 checker/mutation_sweep.py --list` prints. If the code under an entry changes, the fingerprint stops
+# matching and the sweep stops until the equivalence is judged again. An allow-listed mutant is not run by default;
+# `--audit-equivalents` runs it, to find an entry that a test now kills (which then has to be removed).
+schema = 1
+
+[[equivalent]]
+id = "DEP-8/ratchet-empty-answer-accepted"
+fingerprint = "3d5dad15565f"
+reason = "git rev-parse --verify --quiet exits 0 only when it prints a resolved object name, so a zero exit with empty output cannot happen and the extra emptiness test never decides anything."
+
+[[equivalent]]
+id = "DEP-8/ratchet-ref-without-end-of-options"
+fingerprint = "3c175f7a290b"
+reason = "A base that starts with a dash is refused two lines earlier, before git is run, so the end-of-options marker is a second guard that no accepted base can ever reach."
+
+[[equivalent]]
+id = "FIRST-PARTY/lock-checksum-not-required"
+fingerprint = "2716a81d6cfe"
+reason = "A missing checksum becomes the empty string, and the empty string never fully matches the 64-hex pattern, so the explicit None test and the pattern test always agree."
+
+[[equivalent]]
+id = "OVERLAY/skip-file-checked-with-exists"
+fingerprint = "754a58ac34e3"
+reason = "A dangling skip.toml symlink is the only input where exists and lexists differ, and every overlay file that is a symlink is refused before this line is reached."
+
+[[equivalent]]
+id = "POLICY/native-deny-forbid-keys-read"
+fingerprint = "7d71960b7d3b"
+reason = "A deny ruling cannot carry forbid_build_dependencies at all (its key set is closed and the loader refuses it), so reading the key with the allow-only condition removed returns the same empty list."
