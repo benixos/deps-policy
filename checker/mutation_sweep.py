@@ -620,11 +620,13 @@ class Sweep:
         red = sorted(t for t, (s, _) in res.items() if s == "fail")
         skipped = sorted(t for t, (s, _) in res.items() if s == "skip")
         missing = sorted(set(ids) - set(res))
-        if red or skipped or missing or any(rc not in (0, 1) for rc, _ in outs):
+        if red or missing or any(rc not in (0, 1) for rc, _ in outs):
             tails = "\n".join(t for rc, t in outs if rc)
-            raise HarnessError(
-                f"the unmutated control is not green: failed {red[:5]}, skipped {skipped[:5]}, not run {missing[:5]}\n{tails}"
-            )
+            raise HarnessError(f"the unmutated control is not green: failed {red[:5]}, not run {missing[:5]}\n{tails}")
+        if skipped:
+            # A test that skips itself where it cannot run (one that needs a case-insensitive file system, say) is no failure of
+            # the control, but it kills nothing on this host, so say so. cargo missing is refused above: that would skip the lot.
+            self.log(f"control: {len(skipped)} test(s) skip themselves on this host and kill nothing here: {skipped[:6]}")
         self.secs = {t: v[1] for t, v in res.items()}
         for p in sorted(covdir.glob("*.json")):
             for t, lines in json.loads(p.read_text()).items():

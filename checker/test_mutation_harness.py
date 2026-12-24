@@ -278,6 +278,16 @@ class SweepBehaviour(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("the unmutated control is not green", proc.stderr)
 
+    def test_a_test_that_skips_itself_on_this_host_is_reported_and_is_not_a_red_control(self) -> None:
+        self.toy.write("checker/test_gate_proof.py", TOY_TESTS + "\n    @unittest.skip('needs a file system this host does not have')\n    def test_elsewhere(self):\n        self.fail('never runs')\n")
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SWEEP), "--root", str(self.toy.root), "--jobs", "2"],
+            capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("1 test(s) skip themselves on this host and kill nothing here", proc.stderr)
+        self.assertIn("test_elsewhere", proc.stderr)
+
     def test_a_finding_code_no_rule_claims_stops_the_sweep(self) -> None:
         self.toy.write("checker/deps_check.py", TOY_CHECKER.replace('"seven"', '"seven"').replace("return [f.code", 'findings.append(Finding("new-rule", "r", "m"))\n    return [f.code'))
         proc = self.toy.sweep()
