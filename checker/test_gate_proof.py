@@ -11,13 +11,17 @@ Run: python3 -m unittest discover -s checker -p 'test_*.py' -v   (needs only pyt
 from __future__ import annotations
 
 import hashlib
+import http.server
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -30,6 +34,7 @@ FUTURE = "2027-12-31"
 NEAR = "2027-02-01"  # 46 days after TODAY: inside the 90-day window an overlay skip may use
 PAST = "2026-01-01"
 TARGET = "x86_64-unknown-linux-gnu"
+TODAY_DATE = __import__("datetime").date.fromisoformat(TODAY)
 # Every root names the four counted triples (the checker refuses fewer); written out here, not imported, so the test pins them.
 COUNTED_TARGETS = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
 TARGETS_TOML = "[" + ", ".join(f'"{t}"' for t in COUNTED_TARGETS) + "]"
@@ -54,6 +59,14 @@ VENDORED = {
     ("rogue-macro", "1.0.0"): {"proc_macro": True},
     ("buildy", "1.0.0"): {"build_rs": True},
     ("devonly", "1.0.0"): {},
+    # The studio's published crates in the fixture: `fpkit` is the listed first-party crate (it depends on another listed
+    # one and on a third-party crate), `fpkit-extra` and `fp-kit` are look-alikes that are not listed.
+    ("fpkit", "1.0.0"): {"deps": {"fpkit-core": "1", "omega": "1"}},
+    ("fpkit-core", "1.0.0"): {},
+    ("fpuser", "1.0.0"): {"deps": {"fpkit": "1"}},
+    ("fpkit-extra", "1.0.0"): {},
+    ("fp-kit", "1.0.0"): {},
+    ("fpkit-sys", "1.0.0"): {"links": "fp", "build_rs": True, "build_deps": {"cc": "1"}},
     ("cc", "1.0.0"): {},
     ("zlibish-sys", "1.0.0"): {"links": "z", "build_rs": True, "build_deps": {"cc": "1"}},
     ("blake3", "1.0.0"): {"build_rs": True, "build_deps": {"cc": "1"}},
@@ -113,6 +126,16 @@ def entry(name, ver, scopes, *, build_script=False, features=None):
     return "\n".join(s)
 
 
+TEAM = "github:slash-builder:crates"
+
+
+def first_party_toml(names, *, team=TEAM, repo="private") -> str:
+    out = ["schema = 1"]
+    for n in names:
+        out += ["", "[[crate]]", f"name = {json.dumps(n)}", f'repo = {json.dumps(repo)}', f'owner_team = {json.dumps(team)}']
+    return "\n".join(out) + "\n"
+
+
 CONTROL_FOUNDATION = [
     entry("alpha", "1.0.0", ["runtime"], features=[]),
     entry("gamma", "1.0.0", ["runtime"], features=[]),
@@ -162,6 +185,8 @@ class Fixture:
         self.native_deny: list[str] = []
         self.first_party = [("app", "crates/app")]
         self.budget = 3  # alpha, gamma 1, macro-a
+        self.published: list[str] = []  # names in policy/first_party.toml (written only when there are some)
+        self.first_party_raw: str | None = None  # exact text of that file, to test malformed input
         self.write_policy()
         self.lock()
 
@@ -225,6 +250,12 @@ class Fixture:
         )
 
     def write_rulings(self) -> None:
+        if self.first_party_raw is not None:
+            (self.policy / "first_party.toml").write_text(self.first_party_raw)
+        elif self.published:
+            (self.policy / "first_party.toml").write_text(first_party_toml(self.published))
+        else:
+            (self.policy / "first_party.toml").unlink(missing_ok=True)
         (self.policy / "foundation.toml").write_text("schema = 1\n\n" + "\n\n".join(self.foundation) + "\n")
         (self.policy / "exceptions.toml").write_text("schema = 1\n\n" + "\n\n".join(self.exceptions + self.patches) + "\n")
         (self.policy / "skip.toml").write_text("schema = 1\n\n" + "\n\n".join(self.skips) + "\n")
@@ -1824,6 +1855,721 @@ class Units(unittest.TestCase):
         self.assertIn("benixos", policy.roots)
         self.assertTrue(all(a.ceiling <= a.baseline for a in policy.artifacts))
         self.assertTrue(any(r.name == "ring" for r in policy.native_allow))
+
+
+
+# --------------------------------------------------------------------------- first-party published crates
+
+
+def _third_party_max(out: str) -> int:
+    return json.loads(out)["roots"][0]["artifacts"]["app"]["max"]
+
+
+def _bare_policy(names=()) -> "deps_check.Policy":
+    return deps_check.Policy(
+        roots={}, artifacts=[], foundation={}, exceptions=[], patches=[], native_detect_build_deps=[],
+        native_source_extensions=[], native_allow=[], native_deny=[], skips=[], policy_dir=Path("."),
+        first_party_crates={n: deps_check.FirstPartyCrate(n, "private", TEAM) for n in names},
+    )
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class FirstPartyProof(unittest.TestCase):
+    """policy/first_party.toml: the studio's published crates are first-party, nothing else is."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-firstparty-")
+        self.fx = Fixture(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def consumer(self, listed=("fpkit", "fpkit-core"), budget=4, *extra_deps: str) -> None:
+        """app depends on fpkit (-> fpkit-core, omega). The third-party closure is alpha, gamma 1, macro-a and omega: 4."""
+        fx = self.fx
+        fx.app_deps["fpkit"] = '"1"'
+        for dep in extra_deps:
+            fx.app_deps[dep] = '"1"'
+        fx.write_app()
+        fx.foundation.append(entry("omega", "1.0.0", ["runtime"], features=[]))
+        fx.published = list(listed)
+        fx.budget = budget
+        fx.write_policy()
+        fx.lock()
+
+    def run_json(self) -> tuple[int, list[dict], str]:
+        return self.fx.check("strict")
+
+    # 1: membership
+    def test_fp_01_a_listed_crate_is_not_counted_or_required_on_the_foundation_list(self) -> None:
+        self.consumer()
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+        self.assertEqual(_third_party_max(out), 4, out)
+        (root,) = json.loads(out)["roots"]
+        self.assertEqual(root["first_party_crates"], 2)
+        self.assertEqual(root["third_party_crates"], 5)  # alpha, gamma, macro-a, omega and the dev-only crate
+
+    def test_fp_02_without_the_list_the_same_closure_is_third_party(self) -> None:
+        self.consumer(listed=())
+        self.assertFalse((self.fx.policy / "first_party.toml").exists())
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        unlisted = {f["crate"] for f in findings if f["code"] == "unlisted"}
+        self.assertEqual(unlisted, {"fpkit@1.0.0", "fpkit-core@1.0.0"})
+        self.assertIn("budget-exceeded", codes(findings))
+        self.assertEqual(_third_party_max(out), 6, out)
+
+    def test_fp_03_each_name_is_listed_on_its_own(self) -> None:
+        self.consumer(listed=("fpkit",))  # fpkit-core is not listed
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual({f["crate"] for f in findings if f["code"] == "unlisted"}, {"fpkit-core@1.0.0"})
+        self.assertEqual(_third_party_max(out), 5, out)
+
+    # 2: exact match only
+    def test_fp_04_a_look_alike_name_is_still_third_party(self) -> None:
+        self.consumer(("fpkit", "fpkit-core"), 6, "fpkit-extra", "fp-kit")
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(
+            {f["crate"] for f in findings if f["code"] == "unlisted"}, {"fpkit-extra@1.0.0", "fp-kit@1.0.0"}, out
+        )
+        self.assertEqual(_third_party_max(out), 6, out)  # both look-alikes are counted, fpkit and fpkit-core are not
+        self.assertNotIn("budget-exceeded", codes(findings))
+
+    def test_fp_05_a_name_that_is_not_one_exact_crate_is_refused_at_load(self) -> None:
+        bad_names = [
+            "fpkit*", "fp*", "*", "fp?kit", "fp[a-z]kit", "slashbuilder-*", "", " ", "Fpkit", "FPKIT", "fp kit",
+            "fpkit\n", "fpkit\x00", "../fpkit", "fpkit/x", "fpkit,fpkit-core", "9fpkit", "-fpkit", "x" * 65, "fpkit.", "fp\u200bkit",
+        ]
+        for name in bad_names:
+            with self.subTest(name=name):
+                self.fx.first_party_raw = first_party_toml([name])
+                self.fx.write_policy()
+                with self.assertRaises(deps_check.PolicyError):
+                    deps_check.load_policy(self.fx.policy)
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture")
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("exact crate name", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_fp_06_the_file_is_malformed_closed(self) -> None:
+        good = first_party_toml(["fpkit"])
+        cases = {
+            "unknown top-level key": good.replace("schema = 1\n", "schema = 1\nextra = 1\n", 1),
+            "unknown entry key": good.replace('repo = "private"', 'repo = "private"\nreason = "x"'),
+            "wrong team": first_party_toml(["fpkit"], team="github:other:crates"),
+            "team prefix": first_party_toml(["fpkit"], team=TEAM + "-x"),
+            "team case": first_party_toml(["fpkit"], team=TEAM.upper()),
+            "no team": good.replace(f'owner_team = "{TEAM}"\n', ""),
+            "no repo": good.replace('repo = "private"\n', ""),
+            "no name": good.replace('name = "fpkit"\n', ""),
+            "repo not a slug": first_party_toml(["fpkit"], repo="https://github.com/a/b"),
+            "repo with a space": first_party_toml(["fpkit"], repo="a/b c"),
+            "repo is empty": first_party_toml(["fpkit"], repo=""),
+            "repo is a path": first_party_toml(["fpkit"], repo="a/b/c"),
+            "repo is Private": first_party_toml(["fpkit"], repo="Private"),
+            "duplicate": first_party_toml(["fpkit", "fpkit"]),
+            "same crate, other spelling": first_party_toml(["fp-kit", "fp_kit"]),
+            "crate is a table": 'schema = 1\n[crate]\nname = "fpkit"\n',
+            "crate is a list of ints": "schema = 1\ncrate = [1, 2]\n",
+            "name is a number": 'schema = 1\n[[crate]]\nname = 1\nrepo = "private"\nowner_team = "%s"\n' % TEAM,
+            "wrong schema": good.replace("schema = 1", "schema = 2"),
+            "not toml": "[[crate\n",
+        }
+        why = {"duplicate": "duplicate crate", "same crate, other spelling": "same crate name on crates.io"}
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.fx.first_party_raw = text
+                self.fx.write_policy()
+                with self.assertRaisesRegex(deps_check.PolicyError, why.get(label, "")):
+                    deps_check.load_policy(self.fx.policy)
+        # A public slug and the word private are both accepted, and an empty list is a list that names nothing.
+        for ok in (first_party_toml(["fpkit"], repo="slash-builder/fpkit"), first_party_toml([]), good):
+            self.fx.first_party_raw = ok
+            self.fx.write_policy()
+            deps_check.load_policy(self.fx.policy)
+
+    # 3: the consumer's count
+    def test_fp_07_a_first_party_crates_own_third_party_dependencies_still_count(self) -> None:
+        self.consumer(budget=3)  # alpha, gamma, macro-a: the count if fpkit's subtree were hidden
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(_third_party_max(out), 4, out)  # omega, reached only through fpkit, is counted
+        self.assertIn("budget-exceeded", codes(findings))
+        self.assertNotIn("unlisted", codes(findings))
+        # ... and it is still checked: omega off the Foundation list is a finding although fpkit is first-party.
+        self.fx.foundation.pop()
+        self.fx.budget = 4
+        self.fx.write_policy()
+        rc, findings, out = self.run_json()
+        self.assertEqual({f["crate"] for f in findings if f["code"] == "unlisted"}, {"omega@1.0.0"}, out)
+
+    def test_fp_08_a_first_party_crate_is_in_the_bom_as_first_party(self) -> None:
+        self.consumer()
+        proc = self.fx.run(
+            "bom", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor),
+            "--today", TODAY, "--artifact", "app",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        comps = {c["bom-ref"]: c for c in json.loads(proc.stdout)["components"]}
+        fp = {p["name"]: p["value"] for p in comps["pkg:cargo/fpkit@1.0.0"]["properties"]}
+        self.assertEqual(fp["benixos:tier"], "T0")
+        self.assertEqual(fp["benixos:first-party"], "published")
+        self.assertEqual(fp["benixos:cargo-lock-checksum"], pkgsum("fpkit", "1.0.0"))
+        omega = {p["name"]: p["value"] for p in comps["pkg:cargo/omega@1.0.0"]["properties"]}
+        self.assertEqual(omega["benixos:tier"], "T1")
+        self.assertNotIn("benixos:first-party", omega)
+
+    def test_fp_09_census_does_not_seed_or_count_a_first_party_crate(self) -> None:
+        self.consumer()
+        proc = self.fx.run(
+            "census", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor),
+            "--today", TODAY, "--json", "--emit-foundation",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (entry_,) = json.loads(proc.stdout)
+        self.assertEqual(entry_["third_party_crates_all_scopes"], 5)
+        self.assertEqual(entry_["first_party_published_crates"], ["fpkit-core@1.0.0", "fpkit@1.0.0"])
+        self.assertEqual(entry_["artifacts"]["app"]["max"], 4)
+        seeded = {c["name"] for c in entry_["foundation_seed"]}
+        self.assertNotIn("fpkit", seeded)
+        self.assertIn("omega", seeded)
+
+    # 4: source
+    def test_fp_10_a_listed_name_from_a_path_outside_the_repository_is_a_finding(self) -> None:
+        outside = self.fx.base / "outside" / "fpkit"
+        write(outside / "Cargo.toml", '[package]\nname = "fpkit"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(outside / "src" / "lib.rs", "// out\n")
+        self.fx.app_deps["fpkit"] = f'{{ path = "{outside}" }}'
+        self.fx.write_app()
+        self.fx.published = ["fpkit"]
+        self.fx.write_policy()
+        self.fx.lock()
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("path-outside-repo", codes(findings), out)
+        self.assertTrue(any(f["code"] == "first-party-source" and f["crate"] == "fpkit" for f in findings), out)
+
+    def test_fp_11_a_listed_name_from_a_path_in_the_repository_needs_to_be_a_member(self) -> None:
+        inside = self.fx.repo / "crates" / "fpkit"
+        write(inside / "Cargo.toml", '[package]\nname = "fpkit"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(inside / "src" / "lib.rs", "// in\n")
+        self.fx.app_deps["fpkit"] = '{ path = "../fpkit" }'
+        self.fx.write_app()
+        self.fx.published = ["fpkit"]
+        self.fx.write_policy()
+        self.fx.lock()
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertIn("path-not-first-party", codes(findings), out)
+        self.assertIn("first-party-source", codes(findings), out)
+        # A crate that is a CODEOWNERS-covered member of its own workspace (a repository's own crate that it also
+        # publishes) is the repository's T0 code: listing its published name adds no finding.
+        self.fx.first_party.append(("fpkit", "crates/fpkit"))
+        self.fx.write_policy()
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        self.assertEqual(findings, [], out)
+
+    @unittest.skipIf(shutil.which("git") is None, "git is required for a git-sourced fixture")
+    def test_fp_12_a_listed_name_from_git_is_a_finding_and_is_counted(self) -> None:
+        src = self.fx.base / "fpkit-git"
+        write(src / "Cargo.toml", '[package]\nname = "fpkit"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(src / "src" / "lib.rs", "// git\n")
+        git = ["git", "-C", str(src), "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+        for cmd in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+            subprocess.run([*git, *cmd], check=True, capture_output=True, env=self.fx.env())
+        self.fx.app_deps["fpkit"] = f'{{ git = "file://{src.as_posix()}" }}'
+        self.fx.write_app()
+        self.fx.published = ["fpkit"]
+        self.fx.budget = 4  # alpha, gamma 1, macro-a and, because it is not first-party from git, fpkit
+        self.fx.write_policy()
+        proc = subprocess.run(  # file:// needs no network, but cargo must fetch it once into the fixture's CARGO_HOME
+            [
+                "cargo", "generate-lockfile", "--manifest-path", str(self.fx.repo / "Cargo.toml"),
+                "--config", 'source.crates-io.replace-with="fixture-vendor"',
+                "--config", f'source.fixture-vendor.directory="{self.fx.vendor.as_posix()}"',
+            ],
+            cwd=self.fx.base, env={**self.fx.env(), "CARGO_NET_OFFLINE": "false"}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertTrue(any(f["code"] == "first-party-source" and f["crate"] == "fpkit@1.0.0" for f in findings), out)
+        self.assertIn("source-git", codes(findings), out)
+        self.assertTrue(any(f["code"] == "unlisted" and f["crate"] == "fpkit@1.0.0" for f in findings), out)
+        self.assertEqual(_third_party_max(out), 4, out)  # counted: it is not first-party from there
+        self.assertEqual(json.loads(out)["roots"][0]["first_party_crates"], 0)
+
+    @unittest.skipIf(shutil.which("git") is None, "git is required for a git-sourced fixture")
+    def test_fp_12b_one_name_and_version_from_crates_io_and_from_git_is_not_first_party(self) -> None:
+        src = self.fx.base / "fpkit-git"
+        write(src / "Cargo.toml", '[package]\nname = "fpkit"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(src / "src" / "lib.rs", "// git\n")
+        git = ["git", "-C", str(src), "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+        for cmd in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+            subprocess.run([*git, *cmd], check=True, capture_output=True, env=self.fx.env())
+        # fpkit 1.0.0 from git (a direct dependency) and the same name and version from crates.io (through fpuser, which
+        # `cargo tree` prints after it), so the crates.io occurrence is the last one the checker meets.
+        self.fx.app_deps["fpkit-git"] = f'{{ package = "fpkit", git = "file://{src.as_posix()}" }}'
+        self.fx.app_deps["fpuser"] = '"1"'
+        self.fx.write_app()
+        self.fx.published = ["fpkit"]
+        self.fx.budget = 5
+        self.fx.write_policy()
+        (self.fx.repo / "Cargo.lock").unlink(missing_ok=True)
+        proc = subprocess.run(
+            [
+                "cargo", "generate-lockfile", "--manifest-path", str(self.fx.repo / "Cargo.toml"),
+                "--config", 'source.crates-io.replace-with="fixture-vendor"',
+                "--config", f'source.fixture-vendor.directory="{self.fx.vendor.as_posix()}"',
+            ],
+            cwd=self.fx.base, env={**self.fx.env(), "CARGO_NET_OFFLINE": "false"}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((self.fx.repo / "Cargo.lock").read_text().count('name = "fpkit"'), 2)
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertTrue(any(f["code"] == "first-party-source" and f["crate"] == "fpkit@1.0.0" for f in findings), out)
+        self.assertEqual(json.loads(out)["roots"][0]["first_party_crates"], 0, out)
+
+    def test_fp_13_a_first_party_crate_that_ships_native_code_still_needs_its_ruling(self) -> None:
+        self.fx.app_deps["fpkit-sys"] = '"1"'
+        self.fx.write_app()
+        self.fx.published = ["fpkit-sys"]
+        self.fx.budget = 4
+        self.fx.write_policy()
+        self.fx.lock()
+        rc, findings, out = self.run_json()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(
+            {f["crate"] for f in findings if f["code"] == "native-unruled"}, {"fpkit-sys@1.0.0"}, out
+        )
+        self.assertNotIn("unlisted", {f["code"] for f in findings if f["crate"] == "fpkit-sys@1.0.0"})
+        # cc comes in through the build script: the fixture's Foundation lists it, so only the native ruling is missing.
+        self.assertEqual(_third_party_max(out), 4, out)  # alpha, gamma, macro-a, cc; fpkit-sys is not counted
+
+    def test_fp_14_the_published_first_party_predicate(self) -> None:
+        policy = _bare_policy(["fpkit"])
+        crates_io = "registry+https://github.com/rust-lang/crates.io-index"
+        sparse = "sparse+https://index.crates.io/"
+        good = "a" * 64
+        lock = deps_check.LockPkg
+        yes = [
+            ("crates.io registry source", "fpkit", None, [lock("fpkit", "1.0.0", crates_io, good)]),
+            ("crates.io sparse source", "fpkit", None, [lock("fpkit", "1.0.0", sparse, good)]),
+        ]
+        no = [
+            ("not listed", "fpkit2", None, [lock("fpkit2", "1.0.0", crates_io, good)]),
+            ("listed name as a prefix of the crate", "fpkit-extra", None, [lock("fpkit-extra", "1.0.0", crates_io, good)]),
+            ("listed name with another case", "Fpkit", None, [lock("Fpkit", "1.0.0", crates_io, good)]),
+            ("underscore spelling", "fp_kit", None, [lock("fp_kit", "1.0.0", crates_io, good)]),
+            ("git in the lock", "fpkit", None, [lock("fpkit", "1.0.0", "git+https://example.invalid/x#abc", None)]),
+            ("git, with a checksum", "fpkit", None, [lock("fpkit", "1.0.0", "git+https://example.invalid/x#abc", good)]),
+            ("other registry", "fpkit", None, [lock("fpkit", "1.0.0", "sparse+https://registry.example.invalid/", good)]),
+            ("a source cargo tree shows", "fpkit", "https://example.invalid/x#abc", [lock("fpkit", "1.0.0", crates_io, good)]),
+            ("a path source", "fpkit", "path:/x/fpkit", [lock("fpkit", "1.0.0", crates_io, good)]),
+            ("no lock entry", "fpkit", None, []),
+            ("lock entry without a source", "fpkit", None, [lock("fpkit", "1.0.0", None, None)]),
+            ("no checksum", "fpkit", None, [lock("fpkit", "1.0.0", crates_io, None)]),
+            ("short checksum", "fpkit", None, [lock("fpkit", "1.0.0", crates_io, "a" * 63)]),
+            ("upper-case checksum", "fpkit", None, [lock("fpkit", "1.0.0", crates_io, "A" * 64)]),
+            ("checksum with a trailing newline", "fpkit", None, [lock("fpkit", "1.0.0", crates_io, good + "\n")]),
+            ("empty checksum", "fpkit", None, [lock("fpkit", "1.0.0", crates_io, "")]),
+        ]
+        for label, name, node_source, pkgs in yes:
+            with self.subTest(label):
+                self.assertTrue(deps_check.published_first_party(policy, name, node_source, pkgs))
+        for label, name, node_source, pkgs in no:
+            with self.subTest(label):
+                self.assertFalse(deps_check.published_first_party(policy, name, node_source, pkgs))
+        self.assertFalse(deps_check.published_first_party(_bare_policy(), "fpkit", None, yes[0][3]))
+
+    def test_fp_15_a_listed_name_that_is_not_first_party_is_checked_as_third_party(self) -> None:
+        policy = _bare_policy(["fpkit"])
+        root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", [], {})
+        for source, checksum, expect in (
+            ("git+https://example.invalid/x#abc", None, "git+https://example.invalid/x#abc"),
+            ("sparse+https://registry.example.invalid/", "a" * 64, "registry.example.invalid"),
+            ("sparse+https://index.crates.io/", None, "no Cargo.lock checksum"),
+        ):
+            with self.subTest(source=source, checksum=checksum):
+                info = deps_check.CrateInfo("fpkit", "1.0.0", source, checksum, scopes={"runtime"})
+                found: list = []
+                deps_check._check_crate(policy, root, info, found, TODAY_DATE)
+                self.assertIn("first-party-source", {f.code for f in found})
+                self.assertIn("unlisted", {f.code for f in found})
+                self.assertTrue(any(expect in f.message for f in found if f.code == "first-party-source"))
+                self.assertNotEqual(info.tier, "T0")
+        ok = deps_check.CrateInfo("fpkit", "1.0.0", "sparse+https://index.crates.io/", "a" * 64, scopes={"runtime"})
+        ok.first_party = True
+        found = []
+        deps_check._check_crate(policy, root, ok, found, TODAY_DATE)
+        self.assertEqual(found, [])
+        self.assertEqual(ok.tier, "T0")
+        ok.native_reasons = ["links = 'fp'"]  # native code keeps its own tier and its ruling
+        found = []
+        deps_check._check_crate(policy, root, ok, found, TODAY_DATE)
+        self.assertEqual({f.code for f in found}, {"native-unruled"})
+        self.assertEqual(ok.tier, "T3")
+
+    def test_fp_16_a_name_reached_from_two_sources_is_first_party_only_if_both_are(self) -> None:
+        # The same name and version from crates.io and from git in one lock: the git occurrence is not first-party,
+        # so the pair is not first-party (fail closed).
+        policy = _bare_policy(["fpkit"])
+        crates_io = "sparse+https://index.crates.io/"
+        good = "b" * 64
+        pkgs = [deps_check.LockPkg("fpkit", "1.0.0", "git+https://example.invalid/x#abc", None),
+                deps_check.LockPkg("fpkit", "1.0.0", crates_io, good)]
+        self.assertTrue(deps_check.published_first_party(policy, "fpkit", None, pkgs))
+        self.assertFalse(deps_check.published_first_party(policy, "fpkit", "https://example.invalid/x#abc", pkgs))
+
+    # 5: generate-deny
+    def test_fp_17_generate_deny_allows_a_first_party_name_and_drops_its_foundation_line(self) -> None:
+        self.fx.foundation.append(entry("fpkit", "1.0.0", ["runtime"]))
+        self.fx.published = ["fpkit"]
+        self.fx.write_policy()
+        out = self.fx.base / "deny.toml"
+        proc = self.fx.run("generate-deny", "--output", str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        deny = tomllib.loads(out.read_text())["bans"]["allow"]
+        self.assertIn({"crate": "fpkit", "reason": "first-party published crate (policy/first_party.toml)"}, deny)
+        self.assertNotIn("fpkit@1.0.0", {a["crate"] for a in deny})
+        self.assertIn("alpha@1.0.0", {a["crate"] for a in deny})
+        # A published name that is also a member path of the root is allowed once, as the member.
+        self.fx.published = ["app"]
+        self.fx.write_policy()
+        self.fx.run("generate-deny", "--output", str(out))
+        self.assertEqual([a for a in tomllib.loads(out.read_text())["bans"]["allow"] if a["crate"] == "app"],
+                         [{"crate": "app", "reason": "T0 first-party (CODEOWNERS)"}])
+        self.fx.published = ["fpkit"]
+        self.fx.write_policy()
+        self.fx.run("generate-deny", "--output", str(out))
+        # The list is part of what deny.toml is generated from: drift is caught.
+        self.fx.published = []
+        self.fx.write_policy()
+        proc = self.fx.run("generate-deny", "--output", str(out), "--check")
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS)
+        self.assertIn("fpkit", proc.stdout)
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class FirstPartyOverlay(unittest.TestCase):
+    """The list is public and global: an overlay root benefits from it and cannot extend or relax it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-firstparty-ov-")
+        self.fx = OverlayFixture(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_check(self) -> subprocess.CompletedProcess:
+        return self.fx.run(
+            "check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor),
+            "--today", TODAY, "--json", *self.fx.extra_args,
+        )
+
+    def test_fp_ov_01_an_overlay_root_uses_the_public_list(self) -> None:
+        self.fx.app_deps["fpkit"] = '"1"'
+        self.fx.write_app()
+        self.fx.foundation.append(entry("omega", "1.0.0", ["runtime"], features=[]))
+        self.fx.budget = 4
+        self.fx.published = ["fpkit", "fpkit-core"]
+        self.fx.write_policy()
+        self.fx.lock()
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["roots"][0]["artifacts"]["app"]["max"], 4)
+
+    def test_fp_ov_02_an_overlay_cannot_carry_a_list_in_any_form(self) -> None:
+        d = self.fx.deps
+        for how in ("file", "empty file", "directory", "symlink", "dangling symlink"):
+            with self.subTest(how):
+                target = d / "first_party.toml"
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.is_dir():
+                    target.rmdir()
+                if how == "file":
+                    target.write_text(first_party_toml(["fpkit"]))
+                elif how == "empty file":
+                    target.write_text("")
+                elif how == "directory":
+                    target.mkdir()
+                elif how == "symlink":
+                    (self.fx.base / "elsewhere.toml").write_text(first_party_toml(["fpkit"]))
+                    target.symlink_to(self.fx.base / "elsewhere.toml")
+                else:
+                    target.symlink_to(self.fx.base / "nowhere.toml")
+                proc = self.run_check()
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("first_party.toml", proc.stderr)
+                self.assertIn("public registry", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
+    def test_fp_ov_03_a_listed_crate_in_an_overlay_file_has_no_effect_and_is_refused(self) -> None:
+        # The same names inside the overlay's own roots.toml or budgets.toml are unknown keys: there is no second place.
+        for name in ("roots.toml", "budgets.toml"):
+            with self.subTest(name):
+                path = self.fx.deps / name
+                original = path.read_text()
+                path.write_text(original + '\n[[crate]]\nname = "fpkit"\nrepo = "private"\nowner_team = "%s"\n' % TEAM)
+                proc = self.run_check()
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("unknown key", proc.stderr)
+                path.write_text(original)
+        path = self.fx.deps / "roots.toml"
+        original = path.read_text()
+        path.write_text(original.replace("first_party = [", 'first_party_crates = ["fpkit"]\nfirst_party = [', 1))
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("unknown key", proc.stderr)
+
+    def test_fp_ov_04_a_repository_without_the_public_entry_gets_no_exemption_from_its_overlay(self) -> None:
+        self.fx.app_deps["fpkit"] = '"1"'
+        self.fx.write_app()
+        self.fx.foundation.append(entry("omega", "1.0.0", ["runtime"], features=[]))
+        self.fx.budget = 4
+        self.fx.write_policy()
+        self.fx.lock()
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertIn("unlisted", {f["code"] for f in json.loads(proc.stdout)["roots"][0]["findings"]})
+
+
+class _OwnerApi:
+    """A loopback stand-in for crates.io's /crates/<name>/owner_team: name -> (status, body or None, extra headers)."""
+
+    def __init__(self, answers: dict):
+        self.answers = answers
+        self.requests: list[tuple[str, str | None, str | None]] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                outer.requests.append((self.path, self.headers.get("User-Agent"), self.headers.get("Accept")))
+                m = re.fullmatch(r"/crates/([^/]+)/owner_team", self.path)
+                status, body, headers = outer.answers.get(m.group(1) if m else "", (404, b"{}", {}))
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v.replace("{base}", outer.base))
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def __enter__(self) -> "_OwnerApi":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+
+def _team(login: str = TEAM, kind: str = "team") -> dict:
+    return {"kind": kind, "id": 1, "login": login, "url": "https://example.invalid", "name": "crates"}
+
+
+class FirstPartyOnline(unittest.TestCase):
+    """check-first-party --online: the one place that asks crates.io who owns a listed crate (here, a loopback server)."""
+
+    NAMES = ["crate-a", "crate-b", "crate-c"]
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-firstparty-online-")
+        self.policy = Path(self._tmp.name) / "policy"
+        shutil.copytree(REPO_ROOT / "policy", self.policy)
+        (self.policy / "first_party.toml").write_text(first_party_toml(self.NAMES))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_cmd(self, *args: str, policy: Path | None = None) -> subprocess.CompletedProcess:
+        cmd = [sys.executable, str(CHECKER), "--policy-dir", str(policy or self.policy), "check-first-party", *args]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+
+    def online(self, api: _OwnerApi, *extra: str) -> subprocess.CompletedProcess:
+        return self.run_cmd("--online", "--api-base", api.base, "--delay", "0", "--retries", "0", "--timeout", "5", *extra)
+
+    @staticmethod
+    def owned(*names: str) -> dict:
+        return {n: (200, {"teams": [_team()]}, {}) for n in names}
+
+    def test_on_01_every_listed_crate_owned_by_the_team_passes(self) -> None:
+        with _OwnerApi(self.owned(*self.NAMES)) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        self.assertIn("3 crate(s) checked, 0 failed", proc.stdout)
+        self.assertEqual(sorted(r[0] for r in api.requests), [f"/crates/{n}/owner_team" for n in self.NAMES])
+        for _path, ua, accept in api.requests:
+            self.assertEqual(ua, deps_check.FIRST_PARTY_USER_AGENT)
+            self.assertEqual(accept, "application/json")
+
+    def test_on_02_the_command_does_nothing_without_the_online_flag(self) -> None:
+        with _OwnerApi(self.owned(*self.NAMES)) as api:
+            proc = self.run_cmd("--api-base", api.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("--online", proc.stderr)
+        self.assertEqual(api.requests, [])
+
+    def test_on_03_a_crate_without_the_team_fails_the_run(self) -> None:
+        answers = self.owned("crate-a", "crate-c")
+        answers["crate-b"] = (200, {"teams": []}, {})
+        with _OwnerApi(answers) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertIn("FAIL crate-b: not owned by " + TEAM, proc.stdout)
+        self.assertIn("ok   crate-a", proc.stdout)
+        self.assertIn("ok   crate-c", proc.stdout)  # the run goes on, so one report names every failure
+        self.assertIn("3 crate(s) checked, 1 failed", proc.stdout)
+
+    def test_on_04_only_the_exact_team_counts(self) -> None:
+        wrong = {
+            "another org's team": [_team("github:other:crates")],
+            "another team of the org": [_team("github:slash-builder:other")],
+            "a longer login": [_team(TEAM + "-x")],
+            "a prefix of the login": [_team("github:slash-builder:crate")],
+            "the login in another case": [_team(TEAM.upper())],
+            "the login as a user": [_team(TEAM, kind="user")],
+            "no kind": [{"login": TEAM}],
+            "only a user": [_team("someone", kind="user")],
+        }
+        for label, teams in wrong.items():
+            with self.subTest(label):
+                answers = self.owned("crate-a", "crate-c")
+                answers["crate-b"] = (200, {"teams": teams}, {})
+                with _OwnerApi(answers) as api:
+                    proc = self.online(api)
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                self.assertIn("FAIL crate-b", proc.stdout)
+        # The team among other owners is fine.
+        answers = self.owned("crate-a", "crate-c")
+        answers["crate-b"] = (200, {"teams": [_team("github:other:crates"), _team()]}, {})
+        with _OwnerApi(answers) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+
+    def test_on_05_a_crate_that_is_not_published_fails(self) -> None:
+        with _OwnerApi(self.owned("crate-a", "crate-b")) as api:  # crate-c answers 404
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertIn("FAIL crate-c: not published on crates.io", proc.stdout)
+
+    def test_on_06_a_bad_answer_fails_closed(self) -> None:
+        bad = {
+            "not json": (200, b"<html>", {}),
+            "json but a list": (200, [], {}),
+            "no teams": (200, {"users": []}, {}),
+            "teams is not a list": (200, {"teams": "x"}, {}),
+            "a team that is not a table": (200, {"teams": ["x"]}, {}),
+            "a server error": (500, {"teams": [_team()]}, {}),
+            "forbidden": (403, {"teams": [_team()]}, {}),
+            "rate limited": (429, {"teams": [_team()]}, {}),
+            "a redirect to a good answer": (302, b"", {"Location": "{base}/crates/crate-a/owner_team"}),
+            "too large but valid": (200, b" " * 1_000_100 + json.dumps({"teams": [_team()]}).encode(), {}),
+        }
+        for label, answer in bad.items():
+            with self.subTest(label):
+                answers = self.owned("crate-a", "crate-c")
+                answers["crate-b"] = answer
+                with _OwnerApi(answers) as api:
+                    proc = self.online(api)
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                self.assertIn("FAIL crate-b", proc.stdout)
+                self.assertNotIn("Traceback", proc.stderr)
+        # The size cap is its own reason, not only a truncated read.
+        answers = self.owned("crate-a", "crate-c")
+        answers["crate-b"] = (200, b" " * 1_000_100 + json.dumps({"teams": [_team()]}).encode(), {})
+        with _OwnerApi(answers) as api:
+            proc = self.online(api)
+        self.assertIn("FAIL crate-b: answer larger than 1 MB", proc.stdout)
+        # A client error other than a busy registry is asked once, not retried.
+        for code in (400, 403, 410):
+            answers = self.owned("crate-a", "crate-c")
+            answers["crate-b"] = (code, {"teams": [_team()]}, {})
+            with _OwnerApi(answers) as api:
+                proc = self.online(api, "--retries", "2")
+            self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+            self.assertEqual(sum(1 for r in api.requests if r[0] == "/crates/crate-b/owner_team"), 1, code)
+            self.assertIn(f"FAIL crate-b: HTTP {code}", proc.stdout)
+
+    def test_on_07_an_unreachable_registry_fails_closed(self) -> None:
+        with socket.socket() as s:  # a port nothing listens on
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        proc = self.run_cmd("--online", "--api-base", f"http://127.0.0.1:{port}", "--delay", "0", "--retries", "0", "--timeout", "2")
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.count("FAIL "), 3)
+        self.assertIn("unreachable", proc.stdout)
+
+    def test_on_08_a_failing_answer_is_retried_and_a_later_good_one_passes(self) -> None:
+        calls = {"n": 0}
+        with _OwnerApi(self.owned(*self.NAMES)) as api:
+            original = api.answers["crate-b"]
+
+            class Dict(dict):
+                def get(self, key, default=None):
+                    if key == "crate-b":
+                        calls["n"] += 1
+                        return (503, b"{}", {}) if calls["n"] == 1 else original
+                    return dict.get(self, key, default)
+
+            api.answers = Dict(api.answers)
+            proc = self.online(api, "--retries", "1")
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        self.assertEqual(calls["n"], 2)
+
+    def test_on_09_the_api_base_is_https_or_loopback(self) -> None:
+        for base in (
+            "http://example.com/api", "ftp://127.0.0.1/", "file:///etc", "https://user:pw@example.com/api", "https://",
+            "https://example.com/api?x=1", "https://example.com/api#f", "//example.com", "", "example.com", "http://127.0.0.1.example.com",
+        ):
+            with self.subTest(base):
+                proc = self.run_cmd("--online", "--api-base", base, "--delay", "0", "--retries", "0")
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("--api-base", proc.stderr)
+        self.assertEqual(deps_check.CRATES_IO_API, "https://crates.io/api/v1")
+        self.assertEqual(deps_check._api_base("https://crates.io/api/v1/"), "https://crates.io/api/v1")
+        for ok in ("http://127.0.0.1:8080", "http://localhost:1", "http://[::1]:1/x"):
+            deps_check._api_base(ok)
+
+    def test_on_10_a_list_with_no_crates_or_bad_numbers_is_refused(self) -> None:
+        (self.policy / "first_party.toml").write_text("schema = 1\n")
+        proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9")
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("lists no crates", proc.stderr)
+        (self.policy / "first_party.toml").unlink()
+        proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9")
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        (self.policy / "first_party.toml").write_text(first_party_toml(self.NAMES))
+        for flag, value in (("--timeout", "0"), ("--timeout", "-1"), ("--retries", "-1"), ("--delay", "-1")):
+            with self.subTest(flag, value=value):
+                proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9", flag, value)
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("must", proc.stderr)
+
+    def test_on_11_names_reach_the_url_as_one_path_segment(self) -> None:
+        self.assertEqual(deps_check._api_base("http://127.0.0.1:1"), "http://127.0.0.1:1")
+        with _OwnerApi({}) as api:
+            with self.assertRaises(RuntimeError):
+                deps_check._owner_teams(api.base, "a/../b", 5, 0, 0)
+        self.assertEqual(api.requests[0][0], "/crates/a%2F..%2Fb/owner_team")
 
 
 if __name__ == "__main__":

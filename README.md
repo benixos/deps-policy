@@ -19,6 +19,7 @@ Admission review and the audit of the `benix` root and `venue-node` closures com
 | `policy/budgets.toml` | Per-binary and per-role crate-count ceilings. Ratchet only, so a ceiling can only go down |
 | `policy/foundation.toml` | T1 Foundation list. Each entry is keyed by name, exact version and `Cargo.lock` checksum, with its scopes, whether it has a build script, and the features it may enable in privileged artifacts |
 | `<repo>/deps/` (in a private repository) | An overlay: that repository's own `roots.toml` and `budgets.toml`, and optionally a `skip.toml`, read with `--overlay <repo>/deps`. Nothing else may live there (see "Overlays") |
+| `policy/first_party.toml` | The studio's own published crates, named one by one (no prefix, no glob), each with its source repository and the crates.io owner team it must have. They are first-party, not third-party (see "First-party published crates") |
 | `policy/exceptions.toml` | T2 per-artifact exceptions and `[patch]` exceptions. Each needs a reason, who ruled it, and an expiry date |
 | `policy/native.toml` | T3 native-code detection rules, rulings (`allow`) and bans (`deny`) |
 | `policy/skip.toml` | Dated skip list for transitive semver duplicates, per shipping lock |
@@ -53,6 +54,7 @@ python3 checker/deps_check.py generate-deny            # rewrite deny/deny.toml 
 python3 checker/deps_check.py generate-deny --check    # CI: fail on drift
 python3 checker/deps_check.py bom --repo ../benixos --root benixos --artifact venue-node -o venue-node.cdx.json
 python3 checker/deps_check.py ratchet --base origin/main
+python3 checker/deps_check.py check-first-party --online     # asks crates.io who owns each listed crate (the only network use)
 python3 checker/deps_check.py check --repo ../private-kit --overlay ../private-kit/deps --mode strict   # a private repository
 python3 -m unittest discover -s checker -p 'test_*.py' -v
 ```
@@ -71,6 +73,47 @@ content, and a timestamp is added only when `SOURCE_DATE_EPOCH` is set.
 To use the generated `cargo-deny` configuration in a line repository, run
 `cargo deny --offline --locked --config <deps-policy>/deny/deny.toml check bans sources`.
 cargo-deny cannot express checksums, per-artifact exceptions, scopes or budgets, so those stay with the checker.
+
+## First-party published crates
+
+A crate the studio publishes on crates.io is first-party, not third-party. `policy/first_party.toml` lists each one by its
+exact name (`slashbuilder-presenter-core`, never `slashbuilder-*`), with `repo` (its public source repository as `owner/name`, or
+`private` when that repository is not public, because this registry never names a private repository) and
+`owner_team = "github:slash-builder:crates"`, the team every listed crate must have as a crates.io owner. The file is optional:
+without it nothing is first-party, which only ever counts more.
+
+For a root that depends on a listed crate:
+
+- **The crate is not counted.** It is left out of every artifact's `max` and ceiling, of `check`'s and `census`'s third-party
+  totals and of the Foundation seed, and it need not be on the Foundation list (no `unlisted`, `scope-unlisted`,
+  `checksum-mismatch` or `features-unruled` for it, as for a path member). A crate is counted once, under the budget of its own
+  repository.
+- **Its dependencies are.** Only the first-party crate's own node is left out. Everything beneath it is part of the consumer's
+  closure and is counted and checked as before, whether or not the crate is itself a root or an artifact of its own repository
+  (the budget there is a different measurement and the two are never added, nor does one hide the other).
+- **Native code is still ruled.** A listed crate that ships native code needs a `native.toml` ruling, as before.
+- **Only a crates.io release counts.** A crate is first-party only if its exact name is listed, `cargo tree` shows no source for
+  it, and `Cargo.lock` records it from crates.io with a checksum (the index's record that the release is published; the
+  cached `.crate` is verified against it as for every crate). A listed name from git, another registry, a path that is not a
+  member of the repository, or a lock entry without a checksum is the finding `first-party-source`, and is then counted and
+  checked as third-party. A name that is not listed is third-party and `unlisted`, however close it looks
+  (`slashbuilder-evil`, `slashbuilder-presenter-core-x`, `slashbuilder_presenter_core`).
+- **The public registry alone decides.** An overlay cannot carry `first_party.toml` (the checker refuses it, exit 2), and the
+  overlay's `roots.toml` and `budgets.toml` have no key for it, so a private repository cannot name a crate first-party for
+  itself. An overlay root benefits from the public list like any other root.
+- **`generate-deny`** allows a listed name at any release instead of the exact `name@version` lines a Foundation crate gets.
+
+The checker is offline, so it cannot see who owns a name on crates.io. `check-first-party --online` does: it asks
+`https://crates.io/api/v1/crates/<name>/owner_team` for each listed crate (one request per second, with a plain user agent) and
+fails, exit 1, for a crate that is not published, whose answer is not the expected shape, that does not have the owner team
+(an exact `login` of `kind` `team`), or that it cannot reach. Without `--online` the command refuses to run, so the offline gate
+is never mistaken for the owner check. CI runs it when `policy/first_party.toml` changes. To add a crate: publish it, add the
+team as an owner on crates.io, then add its entry here. The list is a reviewed change, and a crate that is missing the team
+cannot be added.
+
+Not covered: the other owners of a listed crate (the check asks for the team, not for the absence of other owners), and the
+contents of a release. A first-party crate with a build script or a proc macro is not held to the `build` or `proc-macro` scope
+rules, as a path member is not.
 
 ## Overlays: private repositories carry their own roots
 
@@ -99,7 +142,8 @@ is always analysed in the repository that holds its `deps/` directory (also with
 - attaches a budget to a public root or to a root that is not its own, or repeats an artifact id (ids are unique across
   the registry and every overlay);
 - names a manifest, lock or first-party path that is absolute or contains `..` (an overlay can name only its own repository);
-- carries `foundation.toml`, `exceptions.toml` or `native.toml`, so a repository cannot allow a crate for itself;
+- carries `foundation.toml`, `exceptions.toml`, `native.toml` or `first_party.toml`, so a repository cannot allow a crate or name a
+  first-party crate for itself;
 - carries a `skip.toml` entry for a public root or for a root that is not its own, without a reason or an expiry date, or
   (as a finding, not an error) for a crate that does not occur under its root at two versions (`skip-unused`), that has expired
   (`skip-expired`) or whose `expires` is more than 90 days after the check date, which is today in UTC (`skip-too-long`: an
