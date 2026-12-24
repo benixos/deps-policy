@@ -37,6 +37,27 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 checker/deps_check.py ratchet --base "$BASE_SHA"
 
+  first-party:
+    # The only job that uses the network: it asks crates.io who owns each crate in policy/first_party.toml, and only when
+    # a pull request changes that file. The checker itself is offline.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Every listed crate is owned by the studio team on crates.io
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          if git diff --quiet "$BASE_SHA" HEAD -- policy/first_party.toml; then
+            echo "policy/first_party.toml is unchanged; nothing to verify"
+            exit 0
+          fi
+          python3 checker/deps_check.py check-first-party --online
+
   hygiene:
     runs-on: ubuntu-24.04
     steps:
