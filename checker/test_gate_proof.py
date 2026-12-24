@@ -22,6 +22,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -127,10 +128,13 @@ def entry(name, ver, scopes, *, build_script=False, features=None):
 
 
 TEAM = "github:slash-builder:crates"
+USER = "dlockamy"
 
 
-def first_party_toml(names, *, team=TEAM, repo="private") -> str:
+def first_party_toml(names, *, team=TEAM, repo="private", teams=(TEAM,), users=(USER,), allowlist=True) -> str:
     out = ["schema = 1"]
+    if allowlist:
+        out += [f"allowed_owner_teams = {json.dumps(list(teams))}", f"allowed_owner_users = {json.dumps(list(users))}"]
     for n in names:
         out += ["", "[[crate]]", f"name = {json.dumps(n)}", f'repo = {json.dumps(repo)}', f'owner_team = {json.dumps(team)}']
     return "\n".join(out) + "\n"
@@ -1992,6 +1996,69 @@ class FirstPartyProof(unittest.TestCase):
             self.fx.write_policy()
             deps_check.load_policy(self.fx.policy)
 
+    def test_fp_06b_the_owner_allowlist_is_strict_and_required(self) -> None:
+        good = first_party_toml(["fpkit"])
+        teams_line = f'allowed_owner_teams = ["{TEAM}"]\n'
+        users_line = f'allowed_owner_users = ["{USER}"]\n'
+        self.assertIn(teams_line, good)
+        self.assertIn(users_line, good)
+        cases = {
+            "no teams key": good.replace(teams_line, ""),
+            "no users key": good.replace(users_line, ""),
+            "no allowlist at all": first_party_toml(["fpkit"], allowlist=False),
+            "teams is a string": good.replace(teams_line, f'allowed_owner_teams = "{TEAM}"\n'),
+            "users is a table": good.replace(users_line, "allowed_owner_users = { a = 1 }\n"),
+            "users has a number": good.replace(users_line, "allowed_owner_users = [1]\n"),
+            "team not in the list": first_party_toml(["fpkit"], teams=("github:other:crates",)),
+            "no teams": first_party_toml(["fpkit"], teams=()),
+            "duplicate team": first_party_toml(["fpkit"], teams=(TEAM, TEAM)),
+            "duplicate user": first_party_toml(["fpkit"], users=(USER, USER)),
+            "user glob": first_party_toml(["fpkit"], users=("*",)),
+            "user glob suffix": first_party_toml(["fpkit"], users=("dlock*",)),
+            "team glob": first_party_toml(["fpkit"], teams=(TEAM, "github:slash-builder:*")),
+            "team glob org": first_party_toml(["fpkit"], teams=(TEAM, "github:*:crates")),
+            "user uppercase": first_party_toml(["fpkit"], users=("DLockamy",)),
+            "team uppercase": first_party_toml(["fpkit"], teams=(TEAM, TEAM.upper())),
+            "user with a space": first_party_toml(["fpkit"], users=("dlockamy ",)),
+            "user with a newline": first_party_toml(["fpkit"], users=("dlockamy\n",)),
+            "user empty": first_party_toml(["fpkit"], users=("",)),
+            "user is a team login": first_party_toml(["fpkit"], users=(TEAM,)),
+            "team is a user login": first_party_toml(["fpkit"], teams=(TEAM, USER)),
+            "user with a comma": first_party_toml(["fpkit"], users=("a,b",)),
+            "user too long": first_party_toml(["fpkit"], users=("a" * 40,)),
+            "user leading dash": first_party_toml(["fpkit"], users=("-a",)),
+            "user trailing dash": first_party_toml(["fpkit"], users=("a-",)),
+            "unknown owner key": good.replace(users_line, users_line + 'allowed_owner_orgs = ["x"]\n'),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.fx.first_party_raw = text
+                self.fx.write_policy()
+                with self.assertRaises(deps_check.PolicyError):
+                    deps_check.load_policy(self.fx.policy)
+        # An empty user list is a real answer (no user may own a crate); a second user and a second team are accepted.
+        for ok in (
+            first_party_toml(["fpkit"], users=()),
+            first_party_toml(["fpkit"], users=(USER, "other-user", "u2")),
+            first_party_toml(["fpkit"], teams=(TEAM, "github:slash-builder:release")),
+            first_party_toml([]),
+        ):
+            self.fx.first_party_raw = ok
+            self.fx.write_policy()
+            deps_check.load_policy(self.fx.policy)
+
+    def test_fp_06c_a_list_without_the_allowlist_is_a_policy_error_not_a_silent_pass(self) -> None:
+        self.fx.first_party_raw = first_party_toml(["fpkit"], allowlist=False)
+        self.fx.write_policy()
+        for argv in (
+            ("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture"),
+            ("generate-deny", "--check"),
+        ):
+            proc = self.fx.run(*argv)
+            self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+            self.assertIn("allowed_owner_teams", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+
     # 3: the consumer's count
     def test_fp_07_a_first_party_crates_own_third_party_dependencies_still_count(self) -> None:
         self.consumer(budget=3)  # alpha, gamma, macro-a: the count if fpkit's subtree were hidden
@@ -2322,6 +2389,15 @@ class FirstPartyOverlay(unittest.TestCase):
                 self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
                 self.assertIn("unknown key", proc.stderr)
                 path.write_text(original)
+        for key in ("allowed_owner_teams", "allowed_owner_users"):
+            for name in ("roots.toml", "budgets.toml"):
+                path = self.fx.deps / name
+                original = path.read_text()
+                path.write_text(f'{key} = ["x"]\n' + original)
+                proc = self.run_check()
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("unknown key", proc.stderr)
+                path.write_text(original)
         path = self.fx.deps / "roots.toml"
         original = path.read_text()
         path.write_text(original.replace("first_party = [", 'first_party_crates = ["fpkit"]\nfirst_party = [', 1))
@@ -2342,18 +2418,30 @@ class FirstPartyOverlay(unittest.TestCase):
 
 
 class _OwnerApi:
-    """A loopback stand-in for crates.io's /crates/<name>/owner_team: name -> (status, body or None, extra headers)."""
+    """A loopback stand-in for crates.io's /crates/<name>/owner_team and /owner_user.
 
-    def __init__(self, answers: dict):
+    ``answers`` (owner_team) and ``users`` (owner_user) map a crate name to (status, body, extra headers). A name that
+    ``users`` does not mention answers with the allowed user. A value may be a list: each request takes its first entry
+    and the last one repeats. A status of ``"raw"`` writes the body bytes to the socket and nothing else (not HTTP)."""
+
+    def __init__(self, answers: dict, users: dict | None = None):
         self.answers = answers
+        self.users = users or {}
         self.requests: list[tuple[str, str | None, str | None]] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
                 outer.requests.append((self.path, self.headers.get("User-Agent"), self.headers.get("Accept")))
-                m = re.fullmatch(r"/crates/([^/]+)/owner_team", self.path)
-                status, body, headers = outer.answers.get(m.group(1) if m else "", (404, b"{}", {}))
+                m = re.fullmatch(r"/crates/([^/]+)/(owner_team|owner_user)", self.path)
+                if m and m.group(2) == "owner_user":
+                    status, body, headers = _take(outer.users.get(m.group(1), (200, {"users": [_user()]}, {})))
+                else:
+                    status, body, headers = _take(outer.answers.get(m.group(1) if m else "", (404, b"{}", {})))
+                if status == "raw":
+                    self.wfile.write(body)
+                    self.close_connection = True
+                    return
                 self.send_response(status)
                 for k, v in headers.items():
                     self.send_header(k, v.replace("{base}", outer.base))
@@ -2382,8 +2470,19 @@ class _OwnerApi:
         self.thread.join()
 
 
+def _take(answer):
+    """A list of answers is a sequence (the last repeats); anything else is the one answer."""
+    if isinstance(answer, list):
+        return answer.pop(0) if len(answer) > 1 else answer[0]
+    return answer
+
+
 def _team(login: str = TEAM, kind: str = "team") -> dict:
     return {"kind": kind, "id": 1, "login": login, "url": "https://example.invalid", "name": "crates"}
+
+
+def _user(login: str = USER, kind: str = "user") -> dict:
+    return {"kind": kind, "id": 2, "login": login, "url": "https://example.invalid", "name": "owner"}
 
 
 class FirstPartyOnline(unittest.TestCase):
@@ -2416,7 +2515,10 @@ class FirstPartyOnline(unittest.TestCase):
             proc = self.online(api)
         self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
         self.assertIn("3 crate(s) checked, 0 failed", proc.stdout)
-        self.assertEqual(sorted(r[0] for r in api.requests), [f"/crates/{n}/owner_team" for n in self.NAMES])
+        self.assertEqual(
+            sorted(r[0] for r in api.requests),
+            sorted([f"/crates/{n}/owner_team" for n in self.NAMES] + [f"/crates/{n}/owner_user" for n in self.NAMES]),
+        )
         for _path, ua, accept in api.requests:
             self.assertEqual(ua, deps_check.FIRST_PARTY_USER_AGENT)
             self.assertEqual(accept, "application/json")
@@ -2458,7 +2560,8 @@ class FirstPartyOnline(unittest.TestCase):
                     proc = self.online(api)
                 self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
                 self.assertIn("FAIL crate-b", proc.stdout)
-        # The team among other owners is fine.
+        # The team beside another allowlisted team is fine; a team that is not allowlisted is test_on_13.
+        (self.policy / "first_party.toml").write_text(first_party_toml(self.NAMES, teams=(TEAM, "github:other:crates")))
         answers = self.owned("crate-a", "crate-c")
         answers["crate-b"] = (200, {"teams": [_team("github:other:crates"), _team()]}, {})
         with _OwnerApi(answers) as api:
@@ -2550,10 +2653,14 @@ class FirstPartyOnline(unittest.TestCase):
             deps_check._api_base(ok)
 
     def test_on_10_a_list_with_no_crates_or_bad_numbers_is_refused(self) -> None:
-        (self.policy / "first_party.toml").write_text("schema = 1\n")
+        (self.policy / "first_party.toml").write_text(first_party_toml([]))
         proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9")
         self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
         self.assertIn("lists no crates", proc.stderr)
+        (self.policy / "first_party.toml").write_text("schema = 1\n")  # no allowlist: refused before any request
+        proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9")
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("allowed_owner_teams", proc.stderr)
         (self.policy / "first_party.toml").unlink()
         proc = self.run_cmd("--online", "--api-base", "http://127.0.0.1:9")
         self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
@@ -2570,6 +2677,131 @@ class FirstPartyOnline(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 deps_check._owner_teams(api.base, "a/../b", 5, 0, 0)
         self.assertEqual(api.requests[0][0], "/crates/a%2F..%2Fb/owner_team")
+        with _OwnerApi({}, users={"a%2F..%2Fb": (404, b"{}", {})}) as api:
+            with self.assertRaises(RuntimeError):
+                deps_check._owner_users(api.base, "a/../b", 5, 0, 0)
+        self.assertEqual(api.requests[0][0], "/crates/a%2F..%2Fb/owner_user")
+
+    def test_on_12_an_owner_user_outside_the_allowlist_fails_that_crate(self) -> None:
+        extra = {
+            "an extra user": [_user(), _user("intruder")],
+            "only another user": [_user("intruder")],
+            "the allowed user twice and another": [_user(), _user(), _user("intruder")],
+            "the allowed user in another case": [_user(USER.upper())],
+            "a user with no login": [{"kind": "user"}],
+            "a user with a login that is not a string": [{"kind": "user", "login": 5}],
+        }
+        for label, users in extra.items():
+            with self.subTest(label):
+                with _OwnerApi(self.owned(*self.NAMES), users={"crate-b": (200, {"users": users}, {})}) as api:
+                    proc = self.online(api)
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                self.assertRegex(proc.stdout, r"FAIL crate-b: .*is not an allowed owner user|FAIL crate-b: .*has kind")
+                self.assertIn("ok   crate-a", proc.stdout)  # the run goes on
+                self.assertIn("ok   crate-c", proc.stdout)
+                self.assertIn("3 crate(s) checked, 1 failed", proc.stdout)
+        with _OwnerApi(self.owned(*self.NAMES), users={"crate-b": (200, {"users": [_user(), _user("intruder")]}, {})}) as api:
+            proc = self.online(api)
+        self.assertIn("'intruder' is not an allowed owner user", proc.stdout)
+
+    def test_on_13_an_owner_team_outside_the_allowlist_fails_even_beside_the_right_one(self) -> None:
+        answers = self.owned(*self.NAMES)
+        answers["crate-b"] = (200, {"teams": [_team(), _team("github:other:crates")]}, {})
+        with _OwnerApi(answers) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertIn("'github:other:crates' is not an allowed owner team", proc.stdout)
+        self.assertIn("3 crate(s) checked, 1 failed", proc.stdout)
+        # Another team of the allowed org is still not on the list.
+        answers["crate-b"] = (200, {"teams": [_team(), _team("github:slash-builder:release")]}, {})
+        with _OwnerApi(answers) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+
+    def test_on_14_an_owner_of_the_wrong_kind_fails(self) -> None:
+        # The allowed user's login listed as a team, the team's login listed as a user, and a login of the right name with
+        # the other kind: none of them is the allowlisted (kind, login) pair.
+        cases = {
+            "the allowed user as a team": ({"teams": [_team(), _team(USER)]}, None),
+            "the allowed user as a team of kind user": ({"teams": [_team(), _team(USER, kind="user")]}, None),
+            "the team as a user": (None, {"users": [_user(), _user(TEAM)]}),
+            "the allowed user with kind team": (None, {"users": [_user(kind="team")]}),
+            "the allowed user with no kind": (None, {"users": [{"login": USER}]}),
+        }
+        for label, (teams, users) in cases.items():
+            with self.subTest(label):
+                answers = self.owned(*self.NAMES)
+                if teams is not None:
+                    answers["crate-b"] = (200, teams, {})
+                with _OwnerApi(answers, users={"crate-b": (200, users, {})} if users is not None else None) as api:
+                    proc = self.online(api)
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                self.assertRegex(proc.stdout, r"FAIL crate-b: .*(has kind|not an allowed owner)")
+                self.assertIn("3 crate(s) checked, 1 failed", proc.stdout)
+
+    def test_on_15_the_allowlisted_pair_passes_and_the_allowlist_comes_from_the_file(self) -> None:
+        with _OwnerApi(self.owned(*self.NAMES), users={n: (200, {"users": [_user()]}, {}) for n in self.NAMES}) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        self.assertIn(f"ok   crate-a: owned by {TEAM}", proc.stdout)
+        # A crate with no user owner at all is fine as long as the team is there.
+        with _OwnerApi(self.owned(*self.NAMES), users={n: (200, {"users": []}, {}) for n in self.NAMES}) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        # Widen the allowlist in the file and the same answers pass; narrow it and they fail.
+        users = {"crate-b": (200, {"users": [_user(), _user("second-owner")]}, {})}
+        (self.policy / "first_party.toml").write_text(first_party_toml(self.NAMES, users=(USER, "second-owner")))
+        with _OwnerApi(self.owned(*self.NAMES), users=users) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        (self.policy / "first_party.toml").write_text(first_party_toml(self.NAMES, users=()))
+        with _OwnerApi(self.owned(*self.NAMES)) as api:
+            proc = self.online(api)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.count("FAIL "), 3)
+
+    def test_on_16_a_bad_owner_user_answer_fails_closed(self) -> None:
+        bad = {
+            "not json": (200, b"<html>", {}),
+            "a list": (200, [], {}),
+            "no users": (200, {"teams": []}, {}),
+            "users is not a list": (200, {"users": "x"}, {}),
+            "a user that is not a table": (200, {"users": ["x"]}, {}),
+            "a server error": (500, {"users": [_user()]}, {}),
+            "not published": (404, b"{}", {}),
+            "forbidden": (403, {"users": [_user()]}, {}),
+            "a redirect to a good answer": (302, b"", {"Location": "{base}/crates/crate-a/owner_user"}),
+            "too large but valid": (200, b" " * 1_000_100 + json.dumps({"users": [_user()]}).encode(), {}),
+        }
+        for label, answer in bad.items():
+            with self.subTest(label):
+                with _OwnerApi(self.owned(*self.NAMES), users={"crate-b": answer}) as api:
+                    proc = self.online(api)
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                self.assertIn("FAIL crate-b", proc.stdout)
+                self.assertIn("ok   crate-c", proc.stdout)
+                self.assertNotIn("Traceback", proc.stderr)
+
+    def test_on_17_each_crate_costs_two_requests_at_least_a_delay_apart(self) -> None:
+        stamps: list[float] = []
+
+        with _OwnerApi(self.owned(*self.NAMES)) as api:
+            handler = api.server.RequestHandlerClass
+            original = handler.do_GET
+
+            def do_get(h) -> None:
+                stamps.append(time.monotonic())
+                original(h)
+
+            handler.do_GET = do_get
+            started = time.monotonic()
+            proc = self.run_cmd("--online", "--api-base", api.base, "--delay", "0.3", "--retries", "0", "--timeout", "5")
+            elapsed = time.monotonic() - started
+        self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+        self.assertEqual(len(stamps), 2 * len(self.NAMES))
+        gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+        self.assertGreaterEqual(min(gaps), 0.25, gaps)  # 0.3 s apart, with a little scheduling slack
+        self.assertGreaterEqual(elapsed, 0.3 * (2 * len(self.NAMES) - 1) - 0.05)
 
 
 class FirstPartyCommitted(unittest.TestCase):

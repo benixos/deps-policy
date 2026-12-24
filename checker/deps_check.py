@@ -101,6 +101,9 @@ FIRST_PARTY_OWNER_TEAM = "github:slash-builder:crates"
 # A crate whose source repository is private lists this word instead of a slug: a public registry never names a private repo.
 FIRST_PARTY_PRIVATE_REPO = "private"
 _CRATE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+# The owner allowlist: exact, lowercase logins as crates.io reports them. A team is github:<org>:<team>; a user is a GitHub login.
+_OWNER_TEAM_RE = re.compile(r"github:[a-z0-9][a-z0-9-]{0,38}:[a-z0-9][a-z0-9_-]{0,63}")
+_OWNER_USER_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?")
 _LOCK_CHECKSUM_RE = re.compile(r"[0-9a-f]{64}")
 CRATES_IO_API = "https://crates.io/api/v1"
 FIRST_PARTY_USER_AGENT = "deps-policy-check-first-party (https://github.com/benixos/deps-policy)"
@@ -314,6 +317,14 @@ class FirstPartyCrate:
 
 
 @dataclass
+class OwnerAllowlist:
+    """Every owner a listed crate may have on crates.io. Any other owner, team or user, fails check-first-party --online."""
+
+    teams: tuple[str, ...]
+    users: tuple[str, ...]
+
+
+@dataclass
 class Overlay:
     """A private repository's own roots and budgets (--overlay <repo>/deps). It never edits the public registry."""
 
@@ -338,6 +349,8 @@ class Policy:
     policy_dir: Path
     overlays: list[Overlay] = field(default_factory=list)
     first_party_crates: dict[str, FirstPartyCrate] = field(default_factory=dict)
+    # Set whenever first_party.toml is present (the keys are required there); None when the file is absent.
+    first_party_owners: OwnerAllowlist | None = None
 
 
 def _load_toml(path: Path) -> dict:
@@ -419,9 +432,33 @@ def _parse_skip(s: dict, where: str) -> SkipEntry:
     )
 
 
-def _parse_first_party(doc: dict) -> dict[str, FirstPartyCrate]:
-    """The published first-party list. Every entry names one crate exactly; nothing here is a pattern."""
-    _only(doc, {"schema", "crate"}, FIRST_PARTY_FILE)
+def _owner_list(doc: dict, key: str, shape: re.Pattern, what: str) -> tuple[str, ...]:
+    """One allowlist key: a list of exact lowercase logins, no duplicates, nothing that could be read as a pattern."""
+    where = f"{FIRST_PARTY_FILE} {key}"
+    if key not in doc:
+        raise PolicyError(f"{where}: missing; list every owner a listed crate may have on crates.io (fail closed)")
+    raw = doc[key]
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise PolicyError(f"{where}: must be a list of {what} strings")
+    seen: set[str] = set()
+    for login in raw:
+        if not shape.fullmatch(login):
+            raise PolicyError(
+                f"{where}: {login[:70]!r} must be one exact lowercase {what} (no glob, wildcard, whitespace or uppercase)"
+            )
+        if login in seen:
+            raise PolicyError(f"{where}: duplicate {what} {login!r}")
+        seen.add(login)
+    return tuple(raw)
+
+
+def _parse_first_party(doc: dict) -> tuple[dict[str, FirstPartyCrate], OwnerAllowlist]:
+    """The published first-party list and its owner allowlist. Every entry names one crate exactly; nothing here is a pattern."""
+    _only(doc, {"schema", "crate", "allowed_owner_teams", "allowed_owner_users"}, FIRST_PARTY_FILE)
+    owners = OwnerAllowlist(
+        teams=_owner_list(doc, "allowed_owner_teams", _OWNER_TEAM_RE, "team login (github:<org>:<team>)"),
+        users=_owner_list(doc, "allowed_owner_users", _OWNER_USER_RE, "user login"),
+    )
     out: dict[str, FirstPartyCrate] = {}
     spelled: dict[str, str] = {}
     for i, c in enumerate(_tables(doc, "crate", FIRST_PARTY_FILE)):
@@ -442,6 +479,8 @@ def _parse_first_party(doc: dict) -> dict[str, FirstPartyCrate]:
         team = _req(c, "owner_team", str, where)
         if team != FIRST_PARTY_OWNER_TEAM:
             raise PolicyError(f"{where}: owner_team must be {FIRST_PARTY_OWNER_TEAM!r}, got {team[:70]!r}")
+        if team not in owners.teams:
+            raise PolicyError(f"{where}: owner_team {team!r} is not in allowed_owner_teams")
         if name in out:
             raise PolicyError(f"{where}: duplicate crate {name!r}")
         # crates.io treats '-' and '_' as one spelling: two entries that differ only there name one crate.
@@ -450,7 +489,7 @@ def _parse_first_party(doc: dict) -> dict[str, FirstPartyCrate]:
             raise PolicyError(f"{where}: {name!r} and {spelled[norm]!r} are the same crate name on crates.io")
         spelled[norm] = name
         out[name] = FirstPartyCrate(name=name, repo=repo, owner_team=team)
-    return out
+    return out, owners
 
 
 def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()) -> Policy:
@@ -599,8 +638,9 @@ def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()
 
     # first_party.toml is optional: without it no crate is first-party, which only ever counts more.
     first_party_crates: dict[str, FirstPartyCrate] = {}
+    first_party_owners: OwnerAllowlist | None = None
     if os.path.lexists(policy_dir / FIRST_PARTY_FILE):
-        first_party_crates = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))
+        first_party_crates, first_party_owners = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))
 
     public_roots = dict(roots)  # public skip and exception entries were validated against these alone
     loaded: list[Overlay] = []
@@ -621,6 +661,7 @@ def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()
         policy_dir=policy_dir,
         overlays=loaded,
         first_party_crates=first_party_crates,
+        first_party_owners=first_party_owners,
     )
 
 
@@ -2215,9 +2256,9 @@ def _api_base(value: str) -> str:
     return value.rstrip("/")
 
 
-def _owner_teams(base: str, name: str, timeout: float, retries: int, delay: float) -> list[dict]:
-    """GET <base>/crates/<name>/owner_team and return its ``teams`` list. Raises RuntimeError with the reason."""
-    url = f"{base}/crates/{urllib.parse.quote(name, safe='')}/owner_team"
+def _owner_list_request(base: str, name: str, endpoint: str, key: str, timeout: float, retries: int, delay: float) -> list[dict]:
+    """GET <base>/crates/<name>/<endpoint> and return the ``key`` list of its answer. Raises RuntimeError with the reason."""
+    url = f"{base}/crates/{urllib.parse.quote(name, safe='')}/{endpoint}"
     opener = urllib.request.build_opener(_NoRedirect)
     last = "no attempt"
     for attempt in range(retries + 1):
@@ -2244,15 +2285,43 @@ def _owner_teams(base: str, name: str, timeout: float, retries: int, delay: floa
             doc = json.loads(body)
         except (ValueError, RecursionError):
             raise RuntimeError("answer is not JSON") from None
-        teams = doc.get("teams") if isinstance(doc, dict) else None
-        if not isinstance(teams, list) or not all(isinstance(t, dict) for t in teams):
-            raise RuntimeError("answer has no 'teams' list")
-        return teams
+        owners = doc.get(key) if isinstance(doc, dict) else None
+        if not isinstance(owners, list) or not all(isinstance(t, dict) for t in owners):
+            raise RuntimeError(f"answer has no {key!r} list")
+        return owners
     raise RuntimeError(last)
 
 
+def _owner_teams(base: str, name: str, timeout: float, retries: int, delay: float) -> list[dict]:
+    """The crate's owner teams: GET <base>/crates/<name>/owner_team, its ``teams`` list."""
+    return _owner_list_request(base, name, "owner_team", "teams", timeout, retries, delay)
+
+
+def _owner_users(base: str, name: str, timeout: float, retries: int, delay: float) -> list[dict]:
+    """The crate's owner users: GET <base>/crates/<name>/owner_user, its ``users`` list."""
+    return _owner_list_request(base, name, "owner_user", "users", timeout, retries, delay)
+
+
+def _owner_problems(owners: list[dict], kind: str, allowed: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """Split an owner list into (logins seen, problems). Anything not exactly an allowlisted login of ``kind`` is a problem."""
+    seen: list[str] = []
+    problems: list[str] = []
+    for o in owners:
+        login = o.get("login")
+        shown = login if isinstance(login, str) else "<no login>"
+        seen.append(shown)
+        if o.get("kind") != kind:
+            problems.append(f"{shown!r} has kind {str(o.get('kind'))[:20]!r}, expected {kind!r}")
+        elif not isinstance(login, str) or login not in allowed:
+            problems.append(f"{shown!r} is not an allowed owner {kind}")
+    return seen, problems
+
+
 def cmd_check_first_party(policy: Policy, args) -> int:
-    """Confirm on crates.io that every listed crate exists and is owned by its team. Any failure is exit 1.
+    """Confirm on crates.io that every listed crate exists and has exactly the allowed owners. Any failure is exit 1.
+
+    Each crate costs two requests (owner_team, then owner_user), at least ``--delay`` seconds apart. The crate needs its
+    own owner team, and every owner it has, team or user, must be on the allowlist in first_party.toml.
 
     The checker is offline everywhere else. This is the one command that needs the network, and it is explicit: it
     only runs with --online, so the owner check cannot be mistaken for something the offline gate already proved."""
@@ -2266,22 +2335,34 @@ def cmd_check_first_party(policy: Policy, args) -> int:
     crates = sorted(policy.first_party_crates.values(), key=lambda c: c.name)
     if not crates:
         raise PolicyError(f"{FIRST_PARTY_FILE} lists no crates; nothing to verify")
+    allow = policy.first_party_owners
+    if allow is None:  # unreachable while the file is required to carry the keys, but never run without the allowlist
+        raise PolicyError(f"{FIRST_PARTY_FILE} carries no owner allowlist")
     failed = 0
-    for i, c in enumerate(crates):
-        if i:
+    first_request = True
+    for c in crates:
+        # Pace every request, the first of the run excepted: crates.io asks for at most one a second.
+        if not first_request:
             time.sleep(args.delay)
+        first_request = False
         try:
             teams = _owner_teams(base, c.name, args.timeout, args.retries, args.delay)
+            time.sleep(args.delay)
+            users = _owner_users(base, c.name, args.timeout, args.retries, args.delay)
         except RuntimeError as exc:
             print(f"FAIL {c.name}: {exc}")
             failed += 1
             continue
-        if any(t.get("login") == c.owner_team and t.get("kind") == "team" for t in teams):
-            print(f"ok   {c.name}: owned by {c.owner_team}")
-        else:
-            owners = sorted(str(t.get("login")) for t in teams) or ["no team"]
-            print(f"FAIL {c.name}: not owned by {c.owner_team} (teams: {', '.join(owners)})")
+        team_logins, problems = _owner_problems(teams, "team", allow.teams)
+        user_logins, user_problems = _owner_problems(users, "user", allow.users)
+        problems += user_problems
+        if not any(t.get("login") == c.owner_team and t.get("kind") == "team" for t in teams):
+            problems.insert(0, f"not owned by {c.owner_team}")
+        if problems:
+            print(f"FAIL {c.name}: {'; '.join(problems)} (teams: {', '.join(sorted(team_logins)) or 'none'}; users: {', '.join(sorted(user_logins)) or 'none'})")
             failed += 1
+        else:
+            print(f"ok   {c.name}: owned by {c.owner_team}; every owner is on the allowlist (users: {', '.join(sorted(user_logins)) or 'none'})")
     print(f"{len(crates)} crate(s) checked, {failed} failed")
     return EXIT_VIOLATIONS if failed else EXIT_OK
 
