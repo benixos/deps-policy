@@ -3807,28 +3807,12 @@ reason = "baseline v0 (benixos, identity-kit, storage-kit, fabric-kit, inference
 owner = "security-engineer"
 
 [[crate]]
-name = "slashbuilder-identity-kit"
-version = "0.2.0"
-checksum = "b2c90b973974a7fa442ee65b52be0e14849206597d07e3f08caaa3e0fad9a870"
-scopes = ["runtime"]
-reason = "baseline v0 (substrate-kit)"
-owner = "security-engineer"
-
-[[crate]]
 name = "slashbuilder-message-kit"
 version = "0.2.0"
 checksum = "61b20cb5451dc4a1fd8cfc23572d1216a019d623e49574f44b1328d461d1abef"
 scopes = ["runtime"]
 build_script = true
 reason = "baseline v0 (fabric-kit)"
-owner = "security-engineer"
-
-[[crate]]
-name = "slashbuilder-spec-kit"
-version = "0.1.1"
-checksum = "d92e326294363add0dbcef4840a72666ba0a429654012ca18eb4717d8b9b0f9d"
-scopes = ["dev"]
-reason = "baseline v0 (identity-kit, storage-kit)"
 owner = "security-engineer"
 
 [[crate]]
