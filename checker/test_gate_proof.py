@@ -1959,6 +1959,30 @@ class FirstPartyProof(unittest.TestCase):
         self.assertIn("exact crate name", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
 
+    def test_fp_05b_a_listed_name_must_end_in_a_letter_or_a_digit(self) -> None:
+        for name in ("slashbuilder-", "slashbuilder_", "fpkit-", "fpkit_", "a-", "a_", "fp--", "fp-_", "x" * 63 + "-"):
+            with self.subTest(name=name):
+                self.fx.first_party_raw = first_party_toml([name])
+                self.fx.write_policy()
+                with self.assertRaisesRegex(deps_check.PolicyError, "exact crate name"):
+                    deps_check.load_policy(self.fx.policy)
+                proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture")
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("exact crate name", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+        # The shape is otherwise unchanged: one letter, a digit or a dash inside, and 64 characters are all still fine.
+        for name in ("a", "a1", "fp-kit", "fp_kit", "fp-9", "slashbuilder-x1", "a" + "b" * 62 + "c"):
+            with self.subTest(name=name):
+                self.fx.first_party_raw = first_party_toml([name])
+                self.fx.write_policy()
+                deps_check.load_policy(self.fx.policy)
+        for name in ("a" + "b" * 63 + "c", "a" * 65):
+            with self.subTest(too_long=len(name)):
+                self.fx.first_party_raw = first_party_toml([name])
+                self.fx.write_policy()
+                with self.assertRaises(deps_check.PolicyError):
+                    deps_check.load_policy(self.fx.policy)
+
     def test_fp_06_the_file_is_malformed_closed(self) -> None:
         good = first_party_toml(["fpkit"])
         cases = {

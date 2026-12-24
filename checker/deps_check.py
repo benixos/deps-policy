@@ -102,7 +102,9 @@ FIRST_PARTY_FILE = "first_party.toml"
 FIRST_PARTY_OWNER_TEAM = "github:slash-builder:crates"
 # A crate whose source repository is private lists this word instead of a slug: a public registry never names a private repo.
 FIRST_PARTY_PRIVATE_REPO = "private"
-_CRATE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+# One exact crate name, at most 64 characters: it starts with a letter and ends with a letter or a digit (a trailing '-' or
+# '_' is how a truncated or half-typed name would pass), with letters, digits, '-' and '_' between.
+_CRATE_NAME_RE = re.compile(r"[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?")
 # The owner allowlist: exact, lowercase logins as crates.io reports them. A team is github:<org>:<team>; a user is a GitHub login.
 _OWNER_TEAM_RE = re.compile(r"github:[a-z0-9][a-z0-9-]{0,38}:[a-z0-9][a-z0-9_-]{0,63}")
 _OWNER_USER_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?")
