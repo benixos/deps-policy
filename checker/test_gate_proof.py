@@ -4076,7 +4076,7 @@ class CodeownersSemantics(unittest.TestCase):
             self.assertIsNone(deps_check.load_codeowners(repo))
             write(
                 repo / ".github" / "CODEOWNERS",
-                "# a comment line\n\n   /a/   @x   @y   \n/b/ @z # trailing comment\n#/c/ @w\n\t/d/\n",
+                "# a comment line\n\n   \n\t \n   /a/   @x   @y   \n/b/ @z # trailing comment\n   # indented comment\n#/c/ @w\n\t/d/\n",
             )
             self.assertEqual(
                 deps_check.load_codeowners(repo), [("/a/", ["@x", "@y"]), ("/b/", ["@z"]), ("/d/", [])]
@@ -4093,6 +4093,7 @@ class CodeownersSemantics(unittest.TestCase):
         self.assertTrue(covers([("/crates/app/", ["@x"])], "crates/app", ["crates/app/ok.rs"]))
         self.assertTrue(covers([("/", ["@x"]), ("*", ["@x"])], ".", ["Cargo.toml"]))
         self.assertEqual(deps_check._codeowners_probes("."), ["Cargo.toml", "src/deps-check-probe/nested.rs"])
+        self.assertEqual(deps_check._codeowners_probes(""), ["Cargo.toml", "src/deps-check-probe/nested.rs"])
         self.assertEqual(deps_check._codeowners_probes("crates/app/"), ["crates/app/Cargo.toml", "crates/app/src/deps-check-probe/nested.rs"])
 
     def test_sw_29_a_members_files_are_listed_without_build_output_and_never_through_a_symlink(self) -> None:
@@ -4390,6 +4391,9 @@ class RatchetClosure(unittest.TestCase):
         for bad in ({"baseline": True, "ceiling": 1}, {"baseline": 1, "ceiling": True}, {"baseline": 1, "ceiling": 1, "privileged": "false"}, {"baseline": 1, "ceiling": 1, "note": 5}):
             with self.assertRaises(deps_check.PolicyError):
                 parse({**base, **bad}, "w")
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            parse({**base, "baseline": 1, "ceiling": 1, "x": 1}, "w")
+        self.assertIn("unknown key", str(ctx.exception))
         with self.assertRaises(deps_check.PolicyError):
             parse({**base, "baseline": 1, "ceiling": 1, "package": "p\x00q"}, "w")
         with self.assertRaises(deps_check.PolicyError):
@@ -4974,6 +4978,7 @@ class PolicyFiles(unittest.TestCase):
         self.assertEqual(self.load("foundation.toml", e(allowed_features=["a"])).foundation[("a", "1.0.0")].allowed_features, ["a"])
         for label, text, needle in (
             ("duplicate", e() + e()[len("schema = 1\n"):], "duplicate entry"),
+            ("unknown top-level key", "schema = 1\nx = 1\n", "unknown key"),
             ("63 hex", e(checksum="a" * 63), "64 lowercase hex"),
             ("65 hex", e(checksum="a" * 65), "64 lowercase hex"),
             ("upper hex", e(checksum="A" * 64), "64 lowercase hex"),
@@ -5140,6 +5145,46 @@ class PolicyFiles(unittest.TestCase):
         self.refused("first_party.toml", fp("a") + "x = 1\n", "unknown key")  # inside the last entry
         self.refused("first_party.toml", fp("a").replace("schema = 1\n", "schema = 1\nx = 1\n", 1), "unknown key")  # top level
         self.refused("first_party.toml", fp("a").replace('repo = "private"\n', 'repo = "private"\nx = 1\n'), "unknown key")
+
+    def test_sw_108_the_owner_allowlist_takes_exact_lowercase_logins_of_the_right_length_and_shape(self) -> None:
+        def teams(*extra):
+            return first_party_toml(["a"], teams=(TEAM, *extra))
+
+        for ok in ("github:o:t", "github:" + "a" * 39 + ":t", "github:o:" + "t" * 64, "github:o-x:t_c-d", "github:0:0"):
+            with self.subTest(ok):
+                self.assertIn(ok, self.load("first_party.toml", teams(ok)).first_party_owners.teams)
+        for bad in (
+            "gitlab:o:t", "github:O:t", "github:o:T", "GITHUB:o:t", "github:o", "github::t", "github:o:t:x", "github:-o:t",
+            "github:o:-t", "github:o:_t", "github:" + "a" * 40 + ":t", "github:o:" + "t" * 65, "github:o:t ", "github:o: t",
+            "github:o:t*", "github:*:t", "", "x",
+        ):
+            with self.subTest(bad):
+                self.refused("first_party.toml", teams(bad), "must be one exact lowercase team login")
+        for ok in ("a", "a-b", "a" * 39, "0a", "a--b"):
+            with self.subTest(ok):
+                self.assertIn(ok, self.load("first_party.toml", first_party_toml(["a"], users=(ok,))).first_party_owners.users)
+        for bad in ("A", "-a", "a-", "a b", "", "a*", "a" * 40, "a_b", "a\n", " a"):
+            with self.subTest(bad):
+                self.refused("first_party.toml", first_party_toml(["a"], users=(bad,)), "must be one exact lowercase user login")
+        self.refused("first_party.toml", first_party_toml(["a"], users=("a", "a")), "duplicate user login")
+        self.refused("first_party.toml", first_party_toml(["a"], teams=(TEAM, TEAM)), "duplicate team login")
+        self.refused("first_party.toml", first_party_toml(["a"], allowlist=False), "missing")
+        self.refused("first_party.toml", first_party_toml(["a"], allowlist=False).replace("schema = 1\n", 'schema = 1\nallowed_owner_teams = ["%s"]\n' % TEAM), "allowed_owner_users: missing")
+        self.refused("first_party.toml", first_party_toml(["a"]).replace(f'allowed_owner_teams = ["{TEAM}"]', f'allowed_owner_teams = "{TEAM}"'), "must be a list")
+        self.refused("first_party.toml", first_party_toml(["a"]).replace(f'allowed_owner_teams = ["{TEAM}"]', "allowed_owner_teams = [1]"), "must be a list")
+        self.refused("first_party.toml", first_party_toml(["a"], teams=("github:o:t",)), "is not in allowed_owner_teams")
+        self.refused("first_party.toml", first_party_toml(["a"]).replace("schema = 1\n", "schema = 1\nx = 1\n", 1), "unknown key")
+        self.assertEqual(self.load("first_party.toml", first_party_toml(["a"])).first_party_owners.users, (USER,))
+        self.assertEqual(self.load("first_party.toml", first_party_toml(["a"], users=())).first_party_owners.users, ())
+
+    def test_sw_109_the_native_detect_lists_come_from_the_file_and_fall_back_to_the_defaults(self) -> None:
+        both = 'schema = 1\n[detect]\nbuild_dependencies = ["only-this"]\nsource_extensions = [".z"]\n'
+        policy = self.load("native.toml", both)
+        self.assertEqual((policy.native_detect_build_deps, policy.native_source_extensions), (["only-this"], [".z"]))
+        policy = self.load("native.toml", "schema = 1\n")
+        self.assertEqual((policy.native_detect_build_deps, policy.native_source_extensions), (list(deps_check.DEFAULT_NATIVE_BUILD_DEPS), []))
+        policy = self.load("native.toml", 'schema = 1\n[detect]\nbuild_dependencies = []\n')
+        self.assertEqual(policy.native_detect_build_deps, [])
 
 
 def _crate_tarball(path: Path, name: str, ver: str, files: dict[str, str]) -> str:
@@ -6107,6 +6152,35 @@ class OwnerAllowlistProof(unittest.TestCase):
                 deps_check._owner_teams("http://127.0.0.1:1", "crate-a", 1.0, 1, 0)
             self.assertEqual(str(ctx.exception), "unreachable (TimeoutError)")
             self.assertEqual(len(calls), 2)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is required for the ratchet tests")
+class RatchetObjects(unittest.TestCase):
+    """A base commit whose objects cannot be read is a policy error, whatever part of the object database is missing."""
+
+    setUp, tearDown, ratchet = Ratchet.setUp, Ratchet.tearDown, Ratchet.ratchet
+
+    def drop(self, rev: str) -> None:
+        sha = _git(self.top, "rev-parse", rev)
+        obj = self.top / ".git" / "objects" / sha[:2] / sha[2:]
+        self.assertTrue(obj.is_file(), obj)
+        obj.chmod(0o644)
+        obj.unlink()
+
+    def test_sw_60_a_base_whose_root_tree_is_missing_cannot_be_listed(self) -> None:
+        self.assertEqual(self.ratchet(self.base).returncode, deps_check.EXIT_OK)
+        self.drop(f"{self.base}^{{tree}}")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("git ls-tree", proc.stderr)
+        self.assertIn("cannot ratchet (fail closed)", proc.stderr)
+
+    def test_sw_61_a_base_whose_budgets_file_object_is_missing_cannot_be_read(self) -> None:
+        self.drop(f"{self.base}:policy/budgets.toml")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("git show", proc.stderr)
+        self.assertIn("cannot ratchet (fail closed)", proc.stderr)
 
 
 if __name__ == "__main__":

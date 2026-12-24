@@ -123,9 +123,11 @@ A gate that is never seen to fail proves nothing. Three things are proven here, 
   in `checker/equivalent_mutants.toml`, one entry per mutant, by its exact id (no wildcards), with a `reason` of at least a
   sentence and the `fingerprint` of the change `--list` prints. If the code under an entry changes, the fingerprint no longer
   matches and the sweep stops until the equivalence is judged again. A line that no test executes is never equivalent.
-- **Fast enough to run on every change.** One traced run of the suite (which is also the unmutated control, and must be green)
+- **Bounded, and split for CI.** One traced run of the suite (which is also the unmutated control, and must be green)
   records which test executes which line. A mutant is run only against the tests that execute its line, fastest first, and the
-  run stops at the first failure. A hang counts as a kill. Mutants run in parallel (`--jobs`).
+  run stops at the first failure. A hang (a run cut off twice, the second time after four times as long) counts as a kill. Mutants run in
+  parallel (`--jobs`), and `--shard K/N` runs every N-th mutant, so CI runs six shards side by side: about 6 to 12 minutes each on a
+  hosted runner, plus a few minutes for the traced control run. The whole sweep in one process takes about an hour on a laptop.
 - **Deterministic.** The same checker and tests give the same report byte for byte. `--sample N --seed S` picks the same subset
   every time (a quick local look; it is not the gate).
 

@@ -791,6 +791,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0, help="seed for --sample (default 0); the same seed picks the same mutants")
     ap.add_argument("--show-diff", action="store_true", help="with --list, print each mutant's diff")
     ap.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    ap.add_argument("--killers", action="store_true", help="after the report, print which test killed each killed mutant (the first to fail; it can differ between runs)")
     ap.add_argument("--coverage-cache", metavar="FILE", help="reuse (or write) the traced control run in FILE while the checker and the tests are byte-identical; local use only")
     ap.add_argument("--audit-equivalents", action="store_true", help="also run the allow-listed mutants, to find an entry the suite now kills")
     args = ap.parse_args(argv)
@@ -841,6 +842,11 @@ def main(argv: list[str] | None = None) -> int:
             outs = sw.sweep(idx, to_run)
             outs += [Outcome(m, "equivalent", "allow-listed; not run") for m in chosen if m.id not in running]
         code = report(rules, outs, idx, equiv, full)
+        if args.killers:
+            print("\nKILLED BY:")
+            for o in outs:
+                if o.status == "killed":
+                    print(f"  {o.mutant.id}  <-  {o.killed_by}")
         log(f"elapsed {time.monotonic() - started:.0f}s")
         return code
     except HarnessError as exc:
