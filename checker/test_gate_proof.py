@@ -2662,6 +2662,39 @@ class FirstPartyOnline(unittest.TestCase):
         self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
         self.assertEqual(calls["n"], 2)
 
+    def test_on_08b_a_429_is_retried_and_without_a_retry_it_fails(self) -> None:
+        for which, path, key, good in (
+            ("owner_team", "crate-b/owner_team", "teams", _team()),
+            ("owner_user", "crate-b/owner_user", "users", _user()),
+        ):
+            with self.subTest(which=which):
+                # 429 then 200: one retry is enough, and the crate was asked twice.
+                busy = [(429, {key: [good]}, {}), (200, {key: [good]}, {})]
+                answers, users = self.owned(*self.NAMES), {}
+                (answers if which == "owner_team" else users)["crate-b"] = busy
+                with _OwnerApi(answers, users=users) as api:
+                    proc = self.online(api, "--retries", "1")
+                self.assertEqual(proc.returncode, deps_check.EXIT_OK, proc.stdout + proc.stderr)
+                self.assertEqual(sum(1 for r in api.requests if r[0] == f"/crates/{path}"), 2)
+                # 429 and no retries allowed: the crate fails closed after one request, the rest are still checked.
+                busy = [(429, {key: [good]}, {}), (200, {key: [good]}, {})]
+                answers, users = self.owned(*self.NAMES), {}
+                (answers if which == "owner_team" else users)["crate-b"] = busy
+                with _OwnerApi(answers, users=users) as api:
+                    proc = self.online(api, "--retries", "0")
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                self.assertIn("FAIL crate-b: HTTP 429", proc.stdout)
+                self.assertIn("ok   crate-c", proc.stdout)
+                self.assertEqual(sum(1 for r in api.requests if r[0] == f"/crates/{path}"), 1)
+                # Still 429 after the retries: it fails closed rather than passing.
+                answers, users = self.owned(*self.NAMES), {}
+                (answers if which == "owner_team" else users)["crate-b"] = (429, {key: [good]}, {})
+                with _OwnerApi(answers, users=users) as api:
+                    proc = self.online(api, "--retries", "2")
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+                self.assertIn("FAIL crate-b: HTTP 429", proc.stdout)
+                self.assertEqual(sum(1 for r in api.requests if r[0] == f"/crates/{path}"), 3)
+
     def test_on_09_the_api_base_is_https_or_loopback(self) -> None:
         for base in (
             "http://example.com/api", "ftp://127.0.0.1/", "file:///etc", "https://user:pw@example.com/api", "https://",
