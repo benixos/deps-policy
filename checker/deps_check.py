@@ -1617,11 +1617,13 @@ def _dep_tables(doc: dict):
 
 
 def _check_path_member(root: Root, repo: Path, target: Path, where: str) -> list[Finding]:
+    # The path comes from the file system, so it is compared exactly as it is: a directory called `crates/foo ` (a trailing
+    # blank or tab) is not the member `crates/foo`, and CODEOWNERS does not cover it as that member either. Only the paths in the
+    # policy files are normalised (see `_norm_rel`).
     try:
         rel = target.relative_to(repo.resolve()).as_posix() or "."
     except ValueError:
         return [Finding("path-outside-repo", root.id, f"{where}: path dependency {target} is outside the repository")]
-    rel = _norm_rel(rel)
     if rel not in root.first_party:
         return [
             Finding(

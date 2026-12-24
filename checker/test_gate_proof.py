@@ -4043,6 +4043,29 @@ class CodeownersSemantics(unittest.TestCase):
                 self.assertIsNone(deps_check._codeowners_regex(bad, strict=True))
                 self.assertFalse(self.m(bad, "a/b"))
 
+    def test_sw_24b_every_character_of_a_pattern_that_is_not_a_wildcard_is_literal(self) -> None:
+        for pattern, path, expect in (
+            ("/crates/a.b", "crates/a.b", True),
+            ("/crates/a.b", "crates/aXb", False),
+            ("/crates/a+b", "crates/a+b", True),
+            ("/crates/a+b", "crates/aab", False),
+            ("/crates/a$", "crates/a$", True),
+            ("/crates/a$", "crates/a", False),
+            ("/crates/a(b", "crates/a(b", True),
+            ("/crates/a(b", "crates/ab", False),
+            ("/crates/a[b]", "crates/a[b]", True),  # GitHub does not support brackets: they are literal
+            ("/crates/a[b]", "crates/ab", False),
+            ("/crates/a|b", "crates/a|b", True),
+            ("/crates/a|b", "crates/a", False),
+            ("/crates/a^b", "crates/a^b", True),
+            ("/crates/a\\b", "crates/a\\b", True),
+            ("/crates/a{2}", "crates/a{2}", True),
+            ("/crates/a{2}", "crates/aa", False),
+        ):
+            with self.subTest((pattern, path)):
+                self.assertEqual(self.m(pattern, path), expect)
+                self.assertEqual(self.m(pattern, path, strict=False), expect)
+
     def test_sw_25_paths_are_compared_without_a_leading_slash_and_as_a_whole(self) -> None:
         self.assertTrue(self.m("/crates/app/", "/crates/app/x"))
         self.assertTrue(self.m("/crates/app/", "crates/app/x"))
@@ -4538,6 +4561,21 @@ class ClosureUnits(unittest.TestCase):
         )
         self.assertEqual(list(deps_check._dep_tables({"workspace": 5, "dependencies": 5, "target": None})), [])
 
+    def test_sw_65b_the_lock_entry_used_is_the_crates_io_one_and_otherwise_the_first(self) -> None:
+        pick = deps_check._pick_lock
+        git_a = deps_check.LockPkg("x", "1.0.0", "git+https://example.invalid/a.git#1", None)
+        git_b = deps_check.LockPkg("x", "1.0.0", "git+https://example.invalid/b.git#2", None)
+        reg = deps_check.LockPkg("x", "1.0.0", "registry+https://github.com/rust-lang/crates.io-index", "a" * 64)
+        sparse = deps_check.LockPkg("x", "1.0.0", "sparse+https://index.crates.io/", "b" * 64)
+        self.assertIsNone(pick([]))
+        self.assertIs(pick([git_a, git_b]), git_a)
+        self.assertIs(pick([git_b, git_a]), git_b)
+        self.assertIs(pick([git_a, reg, git_b]), reg)
+        self.assertIs(pick([git_a, git_b, sparse]), sparse)
+        self.assertIs(pick([reg, sparse]), reg)
+        self.assertIs(pick([sparse, reg]), sparse)
+        self.assertIs(pick([git_a]), git_a)
+
     def test_sw_66_a_resolved_crate_from_git_or_a_foreign_registry_is_a_finding_by_its_source(self) -> None:
         policy = _bare_policy()
         root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
@@ -4679,6 +4717,30 @@ class ClosureFixtures(unittest.TestCase):
         rc, findings, out = self.run_check()
         self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
         self.assertTrue(any(f["message"].startswith("resolved package libfoo: path crate at vendored/libfoo") for f in findings), out)
+
+    def test_sw_73b_a_directory_whose_name_has_a_blank_in_it_is_not_the_first_party_member_it_looks_like(self) -> None:
+        # A real directory `crates/foo ` is not `crates/foo`, and CODEOWNERS for `crates/foo` does not cover it either, so a
+        # path dependency on it is vendored third-party code, whatever blank (space or tab) trails or leads its name.
+        self.fx.first_party.append(("foo", "crates/foo"))
+        self.fx.write_policy()
+        names = {"crates/foo": True, "crates/foo ": False, "crates/foo\t": False, "crates/ foo": False, "crates/foo\n": False}
+        deps = []
+        for i, (name, _ok) in enumerate(names.items()):
+            write(self.fx.repo / name / "Cargo.toml", f'[package]\nname = "m{i}"\nversion = "0.1.0"\n')
+            deps.append(f"m{i} = {{ path = {json.dumps('../' + name)} }}")
+        write(self.fx.repo / "extra" / "Cargo.toml", '[package]\nname = "extra"\nversion = "0.1.0"\n\n[dependencies]\n' + "\n".join(deps) + "\n")
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        refused = sorted(f["crate"] for f in findings if f["code"] == "path-not-first-party")
+        self.assertEqual(refused, sorted(n for n, ok in names.items() if not ok), out)
+        self.assertEqual(codes(findings), {"path-not-first-party"}, out)
+        self.assertFalse(any(f["crate"] == "crates/foo" for f in findings), out)
+        # The member itself, alone, is accepted.
+        for name, ok in names.items():
+            if not ok:
+                shutil.rmtree(self.fx.repo / name)
+        write(self.fx.repo / "extra" / "Cargo.toml", '[package]\nname = "extra"\nversion = "0.1.0"\n\n[dependencies]\nm0 = { path = "../crates/foo" }\n')
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))
 
     def test_sw_74_cargo_config_keys_each_fail_and_an_ordinary_config_does_not(self) -> None:
         kinds = {

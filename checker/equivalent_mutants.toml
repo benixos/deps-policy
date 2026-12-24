@@ -40,10 +40,6 @@ id = "DEP-1/lock-mismatch-needs-no-checksum"
 fingerprint = "16646a14feb4"
 reason = "A crate's checksum is read from its Cargo.lock entry, so a crate that has one always has a lock entry and the second test (no lock entry at all) cannot fire for it anyway."
 
-[[equivalent]]
-id = "DEP-1/path-not-normalised"
-fingerprint = "bd9ae88a4402"
-reason = "The relative path comes from as_posix, which already has no backslash, no outer slash and an explicit dot for the root, so normalising it again changes nothing. It differs only for a directory whose own name begins or ends with a blank, which the stricter mutant would no longer strip before comparing."
 
 [[equivalent]]
 id = "DEP-1/symlinked-dir-is-walked"

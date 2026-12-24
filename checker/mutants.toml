@@ -153,10 +153,10 @@ old = "findings.extend(bad)"
 new = "pass"
 
 [[mutant]]
-id = "DEP-1/path-not-normalised"
+id = "DEP-1/path-from-the-file-system-is-stripped"
 rule = "DEP-1"
-old = "    rel = _norm_rel(rel)\n    if rel not in root.first_party:"
-new = "    if rel not in root.first_party:"
+old = "        rel = target.relative_to(repo.resolve()).as_posix() or \".\"\n    except ValueError:"
+new = "        rel = _norm_rel(target.relative_to(repo.resolve()).as_posix() or \".\")\n    except ValueError:"
 
 [[mutant]]
 id = "DEP-1/path-not-resolved"
@@ -301,6 +301,12 @@ id = "DEP-1/direct-flag-any-parent"
 rule = "DEP-1"
 old = "if n.parent is not None and n.parent.is_path:"
 new = "if n.parent is not None:"
+
+[[mutant]]
+id = "DEP-1/pick-lock-last-candidate"
+rule = "DEP-1"
+old = "            return c\n    return cands[0]"
+new = "            return c\n    return cands[-1]"
 
 [[mutant]]
 id = "DEP-1/pick-lock-first-candidate"
@@ -1628,6 +1634,12 @@ id = "CODEOWNERS/escaped-hash-is-a-pattern"
 rule = "CODEOWNERS"
 old = "if pattern.startswith(\"!\") or pattern.startswith(\"\\\\#\"):"
 new = "if pattern.startswith(\"!\"):"
+
+[[mutant]]
+id = "CODEOWNERS/segment-characters-not-escaped"
+rule = "CODEOWNERS"
+old = "            out.append(re.escape(ch))"
+new = "            out.append(ch)"
 
 [[mutant]]
 id = "CODEOWNERS/star-crosses-slash"
