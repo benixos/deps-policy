@@ -39,6 +39,11 @@ versions = ["1.11.2"]
 reason = "0.2 row 28: C build driver required by ring's build script. Flagged by --scan-native-sources only for its tiny compiler-detection .c probe."
 
 [[allow]]
+name = "zstd-sys"
+versions = ["2.2.0+zstd.1.6.0"]
+reason = "DJ (delegated), 2026-12-21: dated T2 exception for zstd-sys: Zstd packfiles are the format. Vendored C zstd (cc, pkg-config), reached through the zstd crate. Ruled for storage-kit's engine feature only: a root may carry it only through a dated entry in exceptions.toml, which names the root and the artifacts; every other root and artifact still fails. (0.2 row 28 had it denied: drop zstd-sys from Hearth.)"
+
+[[allow]]
 name = "signal-hook"
 versions = ["0.3.18"]
 forbid_build_dependencies = ["cc"]
@@ -94,10 +99,6 @@ reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no BoringSSL"
 [[deny]]
 name = "boring-sys2"
 reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no BoringSSL"
-
-[[deny]]
-name = "zstd-sys"
-reason = "0.2 row 28: drop zstd-sys from Hearth (vendored C zstd)"
 
 [[deny]]
 name = "libsqlite3-sys"

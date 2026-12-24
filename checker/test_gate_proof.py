@@ -1784,7 +1784,8 @@ class Units(unittest.TestCase):
         )
         self.assertTrue(all(r.overlay_repo is None for r in policy.roots.values()))
         self.assertEqual(policy.overlays, [])
-        self.assertEqual(policy.exceptions, [])
+        # The one T2 ruling there is (CommittedZstdSysRuling holds its details): a second one is a deliberate edit of this line.
+        self.assertEqual([(x.name, x.root) for x in policy.exceptions], [("zstd-sys", "storage-kit")])
 
     def test_own_repo_path_rejects_escapes(self) -> None:
         for bad in ("../x", "a/../b", "/abs", "C:/x", "", "  ", "..\\x", "a\\..\\b", "\\abs", "a\x00b", "a\nb", "./../x"):
@@ -2952,6 +2953,78 @@ class FirstPartyCommitted(unittest.TestCase):
                 [deps_check.LockPkg("slashbuilder-presenter-core", "0.1.0", "sparse+https://index.crates.io/", "c" * 64)],
             )
         )
+
+
+class CommittedZstdSysRuling(unittest.TestCase):
+    """The committed T2 exception for `zstd-sys` (DJ, delegated, 2026-12-21: Zstd packfiles are the format): one entry, dated,
+    scoped to storage-kit's default-feature artifact and nothing else, and out of reach of an overlay."""
+
+    RULED = __import__("datetime").date(2026, 12, 21)
+    RULED_BY = "DJ (delegated), 2026-12-21: dated T2 exception for zstd-sys: Zstd packfiles are the format"
+    # A ruling for the next minor of storage-kit, not an open-ended one: it must end within this many days of being ruled.
+    MAX_DAYS = 120
+
+    def setUp(self) -> None:
+        self.policy = deps_check.load_policy(REPO_ROOT / "policy")
+        self.entries = [x for x in self.policy.exceptions if x.name == "zstd-sys"]
+
+    def test_zs_01_there_is_exactly_one_dated_exception_for_it(self) -> None:
+        self.assertEqual(len(self.entries), 1)
+        x = self.entries[0]
+        self.assertEqual(x.ruled_by, self.RULED_BY)
+        self.assertIn("Zstd packfiles are the format", x.reason)
+        self.assertRegex(x.version, r"^\d+\.\d+\.\d+\+zstd\.\d+\.\d+\.\d+$")
+        self.assertRegex(x.checksum, r"^[0-9a-f]{64}$")
+        # Dated: it ends, after the ruling and soon after it. (An expired entry fails the check of its root; this test
+        # does not depend on today's date, so it keeps passing and the root's check is what fails when nobody reviews it.)
+        self.assertGreater(x.expires, self.RULED)
+        self.assertLessEqual((x.expires - self.RULED).days, self.MAX_DAYS)
+
+    def test_zs_02_it_covers_storage_kit_and_its_default_feature_artifact_only(self) -> None:
+        x = self.entries[0]
+        self.assertEqual(x.root, "storage-kit")
+        self.assertEqual(x.artifacts, ["storage-kit"])
+        self.assertNotIn("storage-kit-core", x.artifacts)  # `--no-default-features`: the d1 module alone, which has no engine
+        self.assertEqual(x.scopes, ["runtime"])
+        by_id = {a.id: a for a in self.policy.artifacts}
+        # The two artifacts are what they are named for: the default build (engine included) and the d1-only build.
+        self.assertFalse(by_id["storage-kit"].no_default_features)
+        self.assertTrue(by_id["storage-kit-core"].no_default_features)
+        self.assertEqual(by_id["storage-kit-core"].features, [])
+        # No other root has it.
+        self.assertEqual({e.root for e in self.policy.exceptions if e.name == "zstd-sys"}, {"storage-kit"})
+
+    def test_zs_03_it_enters_only_through_the_exception(self) -> None:
+        x = self.entries[0]
+        # Not on the Foundation list, so no root has it without a dated entry.
+        self.assertFalse([e for e in self.policy.foundation.values() if e.name == "zstd-sys"])
+        # Ruled as native code at exactly this version, and no longer on the deny list that nothing may override.
+        self.assertEqual([r.versions for r in self.policy.native_allow if r.name == "zstd-sys"], [[x.version]])
+        self.assertFalse([r for r in self.policy.native_deny if r.name == "zstd-sys"])
+        self.assertTrue(x.build_script)
+
+    def test_zs_04_an_overlay_cannot_extend_or_add_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("exceptions.toml", "native.toml", "foundation.toml"):
+                deps = Path(tmp) / name.replace(".", "-") / "deps"
+                deps.mkdir(parents=True)
+                (deps / name).write_text(
+                    'schema = 1\n[[exception]]\nname = "zstd-sys"\nversion = "2.2.0+zstd.1.6.0"\n'
+                    f'checksum = "{"0" * 64}"\nroot = "storage-kit"\nartifacts = ["storage-kit", "storage-kit-core"]\n'
+                    'scopes = ["runtime"]\nreason = "longer"\nruled_by = "an overlay"\nexpires = 2099-01-01\n'
+                )
+                with self.assertRaises(deps_check.PolicyError) as ctx:
+                    deps_check.load_policy(REPO_ROOT / "policy", [deps])
+                self.assertIn(f"carries {name}", str(ctx.exception))
+        # The registry itself is untouched by those attempts.
+        again = [x for x in deps_check.load_policy(REPO_ROOT / "policy").exceptions if x.name == "zstd-sys"]
+        self.assertEqual(again[0].expires, self.entries[0].expires)
+
+    def test_zs_05_the_generated_deny_file_allows_it_by_exact_version_and_does_not_ban_it(self) -> None:
+        deny = (REPO_ROOT / "deny" / "deny.toml").read_text()
+        x = self.entries[0]
+        self.assertIn(f'{{ crate = "zstd-sys@{x.version}", reason = "T2 exception, expires {x.expires.isoformat()}" }}', deny)
+        self.assertNotIn('{ crate = "zstd-sys", reason', deny)
 
 
 if __name__ == "__main__":

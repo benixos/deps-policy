@@ -632,6 +632,7 @@ allow = [
     { crate = "zmij@1.0.23", reason = "T1 Foundation" },
     { crate = "zstd@0.14.5", reason = "T1 Foundation" },
     { crate = "zstd-safe@8.4.0", reason = "T1 Foundation" },
+    { crate = "zstd-sys@2.2.0+zstd.1.6.0", reason = "T2 exception, expires 2027-03-31" },
 ]
 deny = [
     { crate = "aws-lc-fips-sys", reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no aws-lc" },
@@ -653,7 +654,6 @@ deny = [
     { crate = "security-framework", reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no macOS Security.framework TLS" },
     { crate = "security-framework-sys", reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no macOS Security.framework TLS" },
     { crate = "sqlite3-src", reason = "0.2 row 28: no sqlite in the line" },
-    { crate = "zstd-sys", reason = "0.2 row 28: drop zstd-sys from Hearth (vendored C zstd)" },
 ]
 # DEP-4: dated skip list for transitive semver duplicates (expiry enforced by the checker).
 skip = [
@@ -737,6 +737,7 @@ allow-build-scripts = [
     { crate = "zerocopy@0.8.66" },
     { crate = "zmij@1.0.23" },
     { crate = "zstd-safe@8.4.0" },
+    { crate = "zstd-sys@2.2.0+zstd.1.6.0" },
 ]
 executables = "deny"
 include-workspace = false

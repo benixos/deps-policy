@@ -7,9 +7,9 @@
 # [[patch]] entries are the only way a `[patch]` / `[replace]` table may pass (for example the vendored webrtc-sctp
 # patch, 0.2 row 25), with the same reason / ruled_by / expiry rules.
 #
-# EMPTY ON PURPOSE. No T2 ruling exists yet: the 2026-12-16 rulings fold hearth-host and its git/private-registry
-# dependencies into the root workspace instead of waiving them ("a waiver now needs a new ruling"), and the bollard
-# waiver in plan v2 is a fallback that has not been ruled. Example shape:
+# One ruling so far, below: `zstd-sys` for `storage-kit` only. The 2026-12-16 rulings fold hearth-host and its
+# git/private-registry dependencies into the root workspace instead of waiving them ("a waiver now needs a new ruling"), and
+# the bollard waiver in plan v2 is a fallback that has not been ruled. Example shape:
 #
 # [[exception]]
 # name = "example"
@@ -22,3 +22,22 @@
 # ruled_by = "DJ, 2026-12-xx"
 # expires = 2027-03-31
 schema = 1
+
+# zstd-sys (vendored C Zstd, built with cc and pkg-config) is on the native deny list for the line, and stays denied everywhere
+# else. storage-kit's packfile format is Zstd, so its `engine` feature (on by default) needs the library: the crate is allowed
+# for the root `storage-kit` and for the artifact `storage-kit` (the default features, which include `engine`) and for nothing
+# else. Not `storage-kit-core` (`--no-default-features`, the `d1` module alone, which has no `zstd-sys` since 0.4.0): if it ever
+# appears there, or in any other root or artifact, the check fails (`exception-scope`, `unlisted`). The ruling cannot be extended
+# from a repository: an overlay may not carry exceptions.toml or native.toml (DEP-9), and the entry stops counting on `expires`.
+# It is reviewed when storage-kit's next minor (0.5.0) is planned, and on the date below at the latest.
+[[exception]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+root = "storage-kit"
+artifacts = ["storage-kit"]
+scopes = ["runtime"]
+build_script = true
+reason = "Zstd packfiles are the format: storage-kit's `engine` feature compresses packfile entries with Zstd through the zstd crate, which links the C library. Plan to remove: none while the packfile format is Zstd; a pure-Rust Zstd codec is the only way out and is not ready. Scope: the engine only; a consumer of the d1 module alone (`default-features = false`) has no zstd-sys."
+ruled_by = "DJ (delegated), 2026-12-21: dated T2 exception for zstd-sys: Zstd packfiles are the format"
+expires = 2027-03-31
