@@ -165,9 +165,13 @@ A rule without a case that fails when the rule is removed fails the sweep. So wh
 ### On the tagging host
 
 ```sh
-scripts/tagging-host-check.sh                              # self-check, suite, sweep, deny drift, ratchet
+scripts/tagging-host-check.sh                              # self-check, suite, sweep, audit of the equivalents, deny drift, ratchet
 scripts/tagging-host-check.sh --src-root ~/src/github.com  # ... and the strict check of every registered root
 ```
+
+The default steps, in the order they run, are `self`, `suite`, `sweep`, `audit` (the mutants listed as equivalent, each of which must
+still survive), `deny` and `ratchet`, plus `strict` with `--src-root`. `--steps` picks some of them (and `audit` and `strict` can be asked for by
+name), `--shard K/N` runs a part of the sweep, and either makes the run a partial one (below).
 
 It refuses to start (exit 2) unless Python is 3.11 or newer and `cargo` and `git` exist, and unless the host holds nothing that could
 reach a registry with credentials: no `CARGO_REGISTRY_TOKEN` or `CARGO_REGISTRIES_<NAME>_TOKEN`, no credential-provider variable, no non-empty

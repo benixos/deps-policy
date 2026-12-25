@@ -104,7 +104,16 @@ class SelfCheck(unittest.TestCase):
         # With no --steps the summary names every step; reaching it needs the suite and the sweep, so it is read from the text.
         text = SCRIPT.read_text()
         self.assertIn("GATE PASSED, every step", text)
+        self.assertIn('steps="self,suite,sweep,audit,deny,ratchet"', text)  # the default run includes the audit of the equivalents
         self.assertIn("partial=1", text)
+
+    def test_help_lists_every_step_and_the_default_ones(self) -> None:
+        proc = self.run_script("--help")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for step in ("self", "suite", "sweep", "audit", "deny", "ratchet", "strict"):
+            self.assertRegex(proc.stdout, rf"(?m)^\s*{step}\s")
+        self.assertIn("default: self,suite,sweep,audit,deny,ratchet", proc.stdout)
+        self.assertIn("PARTIAL RUN, NOT THE GATE", proc.stdout)
 
     def test_bad_invocations_are_exit_2_before_anything_runs(self) -> None:
         for args, needle in (

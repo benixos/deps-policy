@@ -5,15 +5,15 @@
 # they cannot drift apart. It is hermetic and offline: no step uses the network, and the script refuses to start if cargo
 # could.
 #
-#   scripts/tagging-host-check.sh                       steps 1 to 5 (the gate itself)
-#   scripts/tagging-host-check.sh --src-root ~/src/github.com   ... and step 6, the strict check of every registered root
+#   scripts/tagging-host-check.sh                       the gate itself: self, suite, sweep, audit, deny, ratchet
+#   scripts/tagging-host-check.sh --src-root ~/src/github.com   ... and the strict check of every registered root
 #
 # Steps, in this order:
 #   self    self-check: Python 3.11+, cargo and git present, no registry token, credential file or credential provider, and a
 #           probe in which cargo stays offline
 #   suite   the gate-proof suite (every injected case must fail, the unmutated control must pass)
 #   sweep   the mutation sweep (delete or bend each rule of the checker; the suite must go red every time)
-#   audit   run only the mutants listed as equivalent, to find an entry that a test now kills (not in the default steps)
+#   audit   run only the mutants listed as equivalent, to find an entry that a test now kills (about 9 minutes)
 #   deny    deny/deny.toml has not drifted from policy/
 #   ratchet budgets only go down against --base (default origin/main)
 #   strict  `check --all --mode strict --scan-native-sources` on the checkouts under --src-root (only with --src-root)
@@ -21,7 +21,7 @@
 # Options:
 #   --src-root DIR   enable the strict step on the checkouts under DIR (as <DIR>/<owner>/<repo>)
 #   --base REF       the git ref `ratchet` compares against (default: $RATCHET_BASE, else origin/main)
-#   --steps LIST     comma-separated subset of the steps above, in any order (default: self,suite,sweep,deny,ratchet and, with
+#   --steps LIST     comma-separated subset of the steps above, in any order (default: self,suite,sweep,audit,deny,ratchet and, with
 #                    --src-root, strict). `self` always runs. Used to split the same command across CI jobs.
 #   --jobs N         parallel workers for the sweep (default: its own default)
 #   --shard K/N      run only shard K of N of the sweep's mutants (CI runs the N shards side by side; the whole sweep is all N)
@@ -58,7 +58,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$steps" ]; then
-  steps="self,suite,sweep,deny,ratchet"
+  steps="self,suite,sweep,audit,deny,ratchet"
   [ -z "$src_root" ] || steps="$steps,strict"
 else
   partial=1  # an explicit list of steps is never the whole gate, even if it names every step

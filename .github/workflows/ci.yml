@@ -95,7 +95,7 @@ jobs:
         run: scripts/tagging-host-check.sh --steps self,audit
 
   tagging-host-check:
-    # The one command the tagging host runs, unsplit, so that "runs where the tag is cut" is proven on every merge and on
+    # The one command the tagging host runs, unsplit (self-check, suite, sweep, audit of the equivalents, deny drift, ratchet), so that "runs where the tag is cut" is proven on every merge and on
     # demand and not assumed. Pull requests run its steps in the two jobs above, in parallel.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
