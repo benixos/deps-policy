@@ -152,6 +152,14 @@ reason = "baseline v0 (private line repos)"
 owner = "security-engineer"
 
 [[crate]]
+name = "antlr4rust"
+version = "0.6.0"
+checksum = "003352ee03bab0eea34057cc541fa4362734220ca381343c7e9c35050c1fc942"
+scopes = ["runtime"]
+reason = "baseline v0 (a private line repo, the cel 0.16.1 engine migration, default-features = false). A community fork of antlr/antlr4's Rust runtime, published by one maintainer (alexsnaps, who also co-maintains cel), not the official ANTLR project; already listed at 0.3.0-rc2"
+owner = "security-engineer"
+
+[[crate]]
 name = "anyhow"
 version = "1.0.104"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
@@ -616,10 +624,26 @@ owner = "security-engineer"
 
 [[crate]]
 name = "bit-set"
+version = "0.11.1"
+checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
+scopes = ["runtime"]
+reason = "baseline v0 (a private line repo, the `cel` 0.16.1 engine migration; default-features = false, features regex and ext_encoders, so no chrono family)"
+owner = "security-engineer"
+
+[[crate]]
+name = "bit-set"
 version = "0.8.0"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 scopes = ["dev", "runtime"]
 reason = "baseline v0 (errand-kit, inference-kit)"
+owner = "security-engineer"
+
+[[crate]]
+name = "bit-vec"
+version = "0.10.2"
+checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
+scopes = ["runtime"]
+reason = "baseline v0 (a private line repo, the `cel` 0.16.1 engine migration; default-features = false, features regex and ext_encoders, so no chrono family)"
 owner = "security-engineer"
 
 [[crate]]
@@ -894,6 +918,14 @@ version = "1.9.0"
 checksum = "877bf67ac8e52449eb2f9e98a344ea163beb70dd1f9eebe3cc5357dcfeaee4df"
 scopes = ["build"]
 reason = "baseline v0 (private line repos)"
+owner = "security-engineer"
+
+[[crate]]
+name = "cel"
+version = "0.16.1"
+checksum = "0d7008e7aec1c7ea461e0c670b9d2aaf8fc8049ab10de26647a2065c7c9c5446"
+scopes = ["runtime"]
+reason = "baseline v0 (a private line repo, the `cel` 0.16.1 engine migration; default-features = false, features regex and ext_encoders, so no chrono family)"
 owner = "security-engineer"
 
 [[crate]]

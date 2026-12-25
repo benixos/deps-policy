@@ -4352,16 +4352,26 @@ class CommittedFoundationAdmissions(unittest.TestCase):
             ("pulldown-cmark", "0.13.6", "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b", True),
             ("pulldown-cmark-escape", "0.11.0", "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"),
         ),
+        # The `cel` 0.16.1 migration of a private line repo, locked with default-features = false and features regex and ext_encoders:
+        # no chrono, so no chrono-tz, phf or siphasher.
+        "CEL_RUNTIME": (
+            ("antlr4rust", "0.6.0", "003352ee03bab0eea34057cc541fa4362734220ca381343c7e9c35050c1fc942"),
+            ("bit-set", "0.11.1", "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"),
+            ("bit-vec", "0.10.2", "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"),
+            ("cel", "0.16.1", "0d7008e7aec1c7ea461e0c670b9d2aaf8fc8049ab10de26647a2065c7c9c5446"),
+        ),
     }
-    SCOPES = {"STORAGE_KIT": ["runtime"], "UNICODE": ["runtime"], "SPEC_KIT": ["dev"]}
-    COUNTS = {"STORAGE_KIT": 18, "UNICODE": 3, "SPEC_KIT": 2}
+    SCOPES = {
+        "STORAGE_KIT": ["runtime"], "UNICODE": ["runtime"], "SPEC_KIT": ["dev"], "CEL_RUNTIME": ["runtime"],
+    }
+    COUNTS = {"STORAGE_KIT": 18, "UNICODE": 3, "SPEC_KIT": 2, "CEL_RUNTIME": 4}
 
     # Held back on purpose, each guarded by NAME (any version), not by one version, so a wrong version cannot slip in:
     #  - the wasmtime closure and bollard-stubs need their own review. HELD_BACK_FAMILIES matches those names; HELD_BACK_PRESENT is what was
     #    already on the list before this change (bollard and bollard-stubs from the baseline seed), which stays and nothing is added to.
-    #  - the `cel` family is deferred to the consumer's migration PR (see the pull request): cel, chrono-tz (RUSTSEC-2026-0555, unmaintained,
-    #    no fix: being listed IS the allow, so it is not listed before a ruling is written into its reason) and the crates that only the
-    #    optional `chrono` feature of cel brings (phf, phf_shared, siphasher). antlr4rust, bit-set and bit-vec keep only their old versions.
+    #  - the `cel` family is admitted at the versions the consumer's migration locked (CEL_RUNTIME above; its `pastey` is 0.2.3, already listed, and 0.2.4 stays out), and nothing else of it:
+    #    chrono-tz (RUSTSEC-2026-0555, unmaintained, no fix: being listed IS the allow, so it is not listed before a ruling is written into its
+    #    reason) and the crates that only the optional `chrono` feature of cel brings (phf, phf_shared, siphasher) stay out.
     HELD_BACK_FAMILIES = re.compile(
         r"wasmtime.*|cranelift.*|pulley.*|wiggle.*|wit-.*|wast|wasm-encoder|wasmparser|wasm-metadata|wasm-compose|bollard.*|slashbuilder-fabric-kit"
     )
@@ -4370,8 +4380,8 @@ class CommittedFoundationAdmissions(unittest.TestCase):
         ("bollard-stubs", "1.45.0-rc.26.0.1"), ("bollard-stubs", "1.53.1-rc.29.3.1"),
     }
     DEFERRED_CEL = {
-        "cel": set(), "chrono-tz": set(), "phf": set(), "phf_shared": set(), "siphasher": set(),
-        "antlr4rust": {"0.3.0-rc2"}, "bit-set": {"0.8.0"}, "bit-vec": {"0.8.0"},
+        "cel": {"0.16.1"}, "chrono-tz": set(), "phf": set(), "phf_shared": set(), "siphasher": set(),
+        "antlr4rust": {"0.3.0-rc2", "0.6.0"}, "bit-set": {"0.8.0", "0.11.1"}, "bit-vec": {"0.8.0", "0.10.2"}, "pastey": {"0.2.3"},
     }
 
     def setUp(self) -> None:
@@ -4409,10 +4419,10 @@ class CommittedFoundationAdmissions(unittest.TestCase):
         held = {key for key in self.policy.foundation if self.HELD_BACK_FAMILIES.fullmatch(key[0])}
         self.assertEqual(held, self.HELD_BACK_PRESENT, "an entry of a held-back family was added (or removed): it needs its own review")
 
-    def test_fa_07_the_cel_family_is_not_listed_ahead_of_its_consumer(self) -> None:
+    def test_fa_07_the_cel_family_is_listed_only_at_the_locked_versions_and_without_the_chrono_crates(self) -> None:
         for name, allowed in self.DEFERRED_CEL.items():
             versions = {v for (n, v) in self.policy.foundation if n == name}
-            self.assertEqual(versions, allowed, f"{name} is deferred: it comes with the migration that locks it")
+            self.assertEqual(versions, allowed, f"{name}: only the versions the migration locks, and no chrono-only crate")
 
     def test_fa_08_the_held_back_matcher_catches_wrong_versions_and_siblings(self) -> None:
         # The guard is by name: these would all slip past a check of exact (name, version) pairs.
