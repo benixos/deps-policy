@@ -215,7 +215,7 @@ version = "1.0.69"
 reason = "proc-macro of thiserror 1.0.69, which slashbuilder-message-kit 0.3.0 still requires; the direct thiserror 2 duplicate is not skipped"
 expires = 2027-03-31
 
-# slash-builder/inference-kit cfc3c4b (ten transitive duplicates, none of them the direct thiserror; that one is not a skip here)
+# slash-builder/inference-kit cfc3c4b (ten transitive duplicates, plus the one DJ-1 direct-duplicate entry for thiserror, last in this section)
 
 [[skip]]
 root = "inference-kit"
@@ -286,6 +286,15 @@ name = "thiserror-impl"
 version = "1.0.69"
 reason = "proc-macro of thiserror 1.0.69, which gemm-common 0.19.0 pulls in through sysctl 0.6.0 (candle feature); the direct thiserror 2 duplicate is not skipped"
 expires = 2027-03-31
+
+[[skip]]
+root = "inference-kit"
+name = "thiserror"
+version = "1.0.69"
+reason = "DJ-1 escape, the first use: the direct thiserror 2.0.21 is the highest in the lock and the only older copy, 1.0.69, comes solely from sysctl 0.6.0 (a crates.io crate; sysctl 0.7.1 moved to thiserror 2), which only gemm-common 0.19.0 (optional, apple targets) requires as sysctl ^0.6.0 (no cargo update can reach sysctl 0.7), under gemm 0.19.0 and candle-core 0.11.1 (the candle feature), both the newest releases; leaves when gemm-common releases a version on sysctl 0.7"
+expires = 2027-03-17
+allow_direct_duplicate = true
+upstream_blocker = "gemm-common 0.19.0"
 
 # slash-builder/storage-kit 15b9f61 (six transitive duplicates that stay after the aws-sdk-s3 lock bump; the other findings there are not skips)
 
