@@ -288,6 +288,37 @@ class SweepBehaviour(unittest.TestCase):
         self.assertIn("1 test(s) skip themselves on this host and kill nothing here", proc.stderr)
         self.assertIn("test_elsewhere", proc.stderr)
 
+    def test_a_mutant_only_a_skipped_test_could_kill_survives_and_fails_the_sweep(self) -> None:
+        # The one test that asserts `too-big` is skipped: before it touches the checker, or after it has run the line.
+        control = "\n    def test_control(self):\n        self.assertEqual(d.check(1), [])\n"
+        negative = "\n    def test_negative_is_refused(self):\n        with self.assertRaises(d.PolicyError):\n            d.load(-1)\n"
+        head = TOY_TESTS[: TOY_TESTS.index("    def test_control")]
+        for label, body in {
+            "skipped before touching the checker": "\n    @unittest.skip('cannot run here')\n    def test_too_big(self):\n        self.assertEqual(d.check(11), ['too-big'])\n",
+            "skipped after reaching the line": "\n    def test_too_big(self):\n        found = d.check(11)\n        self.skipTest('gave up after the call')\n        self.assertEqual(found, ['too-big'])\n",
+        }.items():
+            with self.subTest(label):
+                self.toy.write("checker/test_gate_proof.py", head + control.lstrip("\n") + body + negative)
+                proc = self.toy.sweep()
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("[R-REQ] R-REQ/limit-moved", proc.stdout)
+                self.assertRegex(proc.stdout, r"R-REQ\s+yes\s+\d+\s+\d+\s+[1-9]")  # survivors in the required rule
+                self.assertNotIn("[R-REQ] drop-raise:load#1", proc.stdout)  # what a running test does kill is still killed
+
+    def test_a_test_with_a_subtest_that_skips_is_not_run_and_the_sweep_refuses(self) -> None:
+        # unittest does not report a test as having run when one of its subtests skipped itself, so what that test would have
+        # killed is unknown. The control refuses ("not run") instead of letting the sweep call mutants survived or killed.
+        for label, body in {
+            "every subtest skips": "\n    def test_parts(self):\n        for i in range(2):\n            with self.subTest(i):\n                self.skipTest('cannot here')\n",
+            "one subtest skips": "\n    def test_parts(self):\n        for i in range(2):\n            with self.subTest(i):\n                if i:\n                    self.skipTest('cannot here')\n                self.assertEqual(d.check(1), [])\n",
+        }.items():
+            with self.subTest(label):
+                self.toy.write("checker/test_gate_proof.py", TOY_TESTS + body)
+                proc = self.toy.sweep()
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("the unmutated control is not green", proc.stderr)
+                self.assertRegex(proc.stderr, r"not run \[.*test_parts")
+
     def test_a_finding_code_no_rule_claims_stops_the_sweep(self) -> None:
         self.toy.write("checker/deps_check.py", TOY_CHECKER.replace('"seven"', '"seven"').replace("return [f.code", 'findings.append(Finding("new-rule", "r", "m"))\n    return [f.code'))
         proc = self.toy.sweep()
