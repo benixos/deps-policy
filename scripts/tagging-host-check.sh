@@ -58,6 +58,27 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Every value a person gives is checked before it is used, and none can be read as an option by a command it is passed to:
+# a value that starts with a dash is refused (`find "$src_root"` would read `-delete` as an expression and delete files), and
+# the source root becomes an absolute path (so it starts with `/`), which also means it is relative to where the script was
+# run, not to the checkout it then moves into.
+case "$base" in -*|"") echo "error: --base must be a git ref that does not start with '-' (got '$base')" >&2; exit 2 ;; esac
+case "$jobs" in "") ;; *[!0-9]*|0*) echo "error: --jobs must be a positive number (got '$jobs')" >&2; exit 2 ;; esac
+shard_ok=""
+case "$shard" in [0-9]*/[0-9]*) case "$shard" in *[!0-9/]*|*/*/*) ;; *) shard_ok=1 ;; esac ;; esac
+if [ -n "$shard" ] && [ -z "$shard_ok" ]; then echo "error: --shard must look like K/N (got '$shard')" >&2; exit 2; fi
+if [ -n "$src_root" ]; then
+  case "$src_root" in
+    -*) echo "error: --src-root must be a directory and cannot start with '-' (got '$src_root')" >&2; exit 2 ;;
+  esac
+  if [ ! -d "$src_root" ]; then
+    echo "error: --src-root is not an existing directory: $src_root" >&2
+    exit 2
+  fi
+  case "$src_root" in /*) ;; *) src_root="./$src_root" ;; esac
+  src_root=$(cd "$src_root" && pwd) || { echo "error: cannot enter --src-root" >&2; exit 2; }  # logical path: a symlinked root stays a symlink
+fi
+
 if [ -z "$steps" ]; then
   steps="self,suite,sweep,audit,deny,ratchet"
   [ -z "$src_root" ] || steps="$steps,strict"
@@ -206,7 +227,7 @@ fi
 # ---- ratchet ------------------------------------------------------------------------------------------------------------
 if want ratchet; then
   say "budgets only ratchet down (against $base)"
-  python3 checker/deps_check.py ratchet --base "$base" || fail ratchet
+  python3 checker/deps_check.py ratchet --base="$base" || fail ratchet
 fi
 
 # ---- strict -------------------------------------------------------------------------------------------------------------
@@ -215,7 +236,7 @@ if want strict; then
   # another user owns, under the source root is one the checker cannot read through (it fails closed on an unreadable
   # directory). This only warns, never refuses; at most 20 directories are shown.
   say "pre-flight: directories under $src_root this user cannot list or that another user owns"
-  odd=$(find "$src_root" -type d \( ! -perm -u+rx -o ! -user "$(id -un)" \) 2>/dev/null | head -20 || true)
+  odd=$(find -H "$src_root" -type d \( ! -perm -u+rx -o ! -user "$(id -un)" \) 2>/dev/null | head -20 || true)
   if [ -n "$odd" ]; then
     echo "WARNING: the strict check may fail closed on these directories (first 20 shown; this is a warning, not a refusal):"
     printf '%s\n' "$odd" | sed 's/^/  /'
@@ -223,7 +244,7 @@ if want strict; then
     echo "none found"
   fi
   say "strict check of every registered root under $src_root"
-  python3 checker/deps_check.py check --all --src-root "$src_root" --mode strict --scan-native-sources || fail strict
+  python3 checker/deps_check.py check --all --src-root="$src_root" --mode strict --scan-native-sources || fail strict
 fi
 
 say "summary"
