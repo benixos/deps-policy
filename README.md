@@ -98,7 +98,7 @@ last column says otherwise:
 | Crate | Ruled versions | Forbidden | Why it is native | Ruled |
 |---|---|---|---|---|
 | `blake3` | 1.8.7, 1.8.9 | none | build script compiles the upstream C and assembly with `cc` | 2026-12-24 |
-| `cc` | 1.11.2 only | none | its compiler-detection probe file, read by the source scan | earlier (0.2 row 28) |
+| `cc` | 1.11.2 only | none | its two compiler-detection probe files (one `.c`, one `.cpp`), read by the source scan | earlier (0.2 row 28) |
 | `crc-fast` | 1.9.0 | none | ships the header of its exported C API (`build = false`) | 2026-12-24 |
 | `esaxx-rs` | 0.1.10 | features `cc`, `cpp` and `default`; a build dependency on `cc` | ships `src/esaxx.cpp` (the scan reads `.cpp`, not the `.hxx` headers); it is compiled only under `cpp`, which is forbidden | 2026-12-24 |
 | `fancy-regex` | 0.17.0, 0.19.2; 0.20.2 (dev scope only, by its Foundation entry) | a build dependency on `cc` | two C files in `tests/oniguruma/` that its tests read as text | 2026-12-24 |

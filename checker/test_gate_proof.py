@@ -3697,7 +3697,8 @@ class CommittedNativeRulings(unittest.TestCase):
         self.assertIn("studio hash", reason("blake3", "1.8.7"))
         self.assertIn("cc", reason("blake3", "1.8.7"))
         self.assertIn("studio hash", reason("blake3", "1.8.9"))
-        for fact in ("byte-for-byte", "seven files", "CMakeLists.txt", "60 vector loads", "16 bytes", "blake3_xof_many_avx512", "assert_ne!(N, 0)",
+        for fact in ("byte-for-byte", "seven files", "CMakeLists.txt", "60 vector loads", "16 bytes", "blake3_xof_many_avx512", "assert_ne!(N, 0)", "hash_many",
+                     "xof_many already returned early",
                      "memory-safety", "constant_time_eq", "Foundation list"):
             self.assertIn(fact, reason("blake3", "1.8.9"))  # what the new version was compared with, and how it differs
         self.assertIn("aws-smithy-checksums", reason("crc-fast", "1.9.0"))
