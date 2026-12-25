@@ -4214,8 +4214,9 @@ class CommittedNativeRulingsOnTheChecker(unittest.TestCase):
 class CommittedSkipEntries(unittest.TestCase):
     """The dated skips for the public line roots (message-kit and errand-kit of 2026-12-24, substrate-kit, fabric-kit, inference-kit
     and storage-kit of 2026-12-25): transitive duplicates only, each with a real reason and a date inside the registry's habit
-    (2027-03-31, or 2027-06-30 for syn and getrandom under R25). No entry is for a direct dependency: DEP-4 never lets a skip
-    hide one."""
+    (2027-03-31, or 2027-06-30 for syn and getrandom under R25). The one exception is the single DJ-1 direct-duplicate entry
+    (inference-kit/thiserror, test_sk_05): it is dated inside the 90-day cap, not on the registry's habit. DEP-4 never lets any
+    other skip hide a direct dependency."""
 
     D = __import__("datetime").date
     MESSAGE_KIT = {("syn", "2.0.119"): D(2027, 6, 30)}
@@ -4251,6 +4252,7 @@ class CommittedSkipEntries(unittest.TestCase):
         ("hashbrown", "0.16.1"): D(2027, 3, 31),
         ("miniz_oxide", "0.8.9"): D(2027, 3, 31),
         ("thiserror-impl", "1.0.69"): D(2027, 3, 31),
+        ("thiserror", "1.0.69"): D(2027, 3, 17),  # the DJ-1 direct-duplicate entry (test_sk_05)
     }
     STORAGE_KIT = {
         ("syn", "2.0.119"): D(2027, 6, 30),
@@ -4297,12 +4299,22 @@ class CommittedSkipEntries(unittest.TestCase):
             if s.name in ("syn", "getrandom"):
                 self.assertEqual(s.expires, self.D(2027, 6, 30), s)
                 self.assertTrue(s.reason.startswith("R25: "), s)
+            elif s.allow_direct_duplicate:
+                self.assertEqual(s.expires, self.D(2027, 3, 17), s)  # inside 90 days of 2026-12-25, see test_sk_05
             else:
                 self.assertEqual(s.expires, self.D(2027, 3, 31), s)
 
     def test_sk_04_no_entry_is_repeated(self) -> None:
         keys = [(s.root, s.name, s.version) for s in self.policy.skips]
         self.assertEqual(len(keys), len(set(keys)))
+
+    def test_sk_05_exactly_one_direct_duplicate_entry_the_first_use_of_dj1(self) -> None:
+        # The committed escape: only inference-kit/thiserror 1.0.69, blocked upstream by gemm-common 0.19.0 (which requires
+        # sysctl ^0.6.0, the only parent of thiserror 1.0.69 in that lock), and dated inside the 90-day cap from 2026-12-25.
+        direct = [s for s in self.policy.skips if s.allow_direct_duplicate]
+        self.assertEqual([(s.root, s.name, s.version, s.upstream_blocker) for s in direct],
+                         [("inference-kit", "thiserror", "1.0.69", "gemm-common 0.19.0")])
+        self.assertLessEqual(direct[0].expires, self.D(2026, 12, 25) + __import__("datetime").timedelta(days=deps_check.DIRECT_SKIP_MAX_DAYS))
 
 
 class CommittedFoundationAdmissions(unittest.TestCase):

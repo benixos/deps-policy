@@ -540,8 +540,7 @@ allow = [
     { crate = "sysctl@0.6.0", reason = "T1 Foundation" },
     { crate = "tempfile@3.27.0", reason = "T1 Foundation" },
     { crate = "termtree@0.5.1", reason = "T1 Foundation" },
-    { crate = "thiserror@1.0.69", reason = "T1 Foundation" },
-    { crate = "thiserror@2.0.21", reason = "T1 Foundation" },
+    { crate = "thiserror", reason = "listed versions 1.0.69, 2.0.21 (skip-listed name; exact versions enforced by the checker)" },
     { crate = "thiserror-impl", reason = "listed versions 1.0.69, 2.0.21 (skip-listed name; exact versions enforced by the checker)" },
     { crate = "thread_local@1.1.10", reason = "T1 Foundation" },
     { crate = "time@0.3.55", reason = "T1 Foundation" },
@@ -684,6 +683,7 @@ skip = [
     { crate = "miniz_oxide@0.8.9", reason = "transitive via png 0.17.16 (an optional direct dependency of inference-kit), beside 0.9.1 under everything else (inference-kit until 2027-03-31)" },
     { crate = "socket2@0.5.10", reason = "dev-dependency only: transitive via redis 0.27.6 (the integration-test client), beside 0.6.7 (fabric-kit until 2027-03-31)" },
     { crate = "syn@2.0.119", reason = "R25: syn 2/3 exempt until upstream converges (proc-macro stacks still on syn 2) (benixos until 2027-06-30; errand-kit until 2027-06-30; fabric-kit until 2027-06-30; identity-kit until 2027-06-30; inference-kit until 2027-06-30; message-kit until 2027-06-30; storage-kit until 2027-06-30; substrate-kit until 2027-06-30)" },
+    { crate = "thiserror@1.0.69", reason = "DJ-1 escape, the first use: the direct thiserror 2.0.21 is the highest in the lock and the only older copy, 1.0.69, comes solely from sysctl 0.6.0 (a crates.io crate; sysctl 0.7.1 moved to thiserror 2), which only gemm-common 0.19.0 (optional, apple targets) requires as sysctl ^0.6.0 (no cargo update can reach sysctl 0.7), under gemm 0.19.0 and candle-core 0.11.1 (the candle feature), both the newest releases; leaves when gemm-common releases a version on sysctl 0.7 (inference-kit until 2027-03-17)" },
     { crate = "thiserror-impl@1.0.69", reason = "transitive via oauth2 4; leaves with the 0.2 row 26 split (fabric-kit until 2027-03-31; identity-kit until 2027-03-31; inference-kit until 2027-03-31; storage-kit until 2027-03-31; substrate-kit until 2027-03-31)" },
 ]
 
