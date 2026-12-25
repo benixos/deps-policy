@@ -16,7 +16,8 @@
 #   audit   run only the mutants listed as equivalent, to find an entry that a test now kills (about 9 minutes)
 #   deny    deny/deny.toml has not drifted from policy/
 #   ratchet budgets only go down against --base (default origin/main)
-#   strict  `check --all --mode strict --scan-native-sources` on the checkouts under --src-root (only with --src-root)
+#   strict  `check --all --mode strict --scan-native-sources` on the checkouts under --src-root (only with --src-root); first a
+#           read-only WARNING (never a refusal) for directories under it that this user cannot list or that another user owns
 #
 # Options:
 #   --src-root DIR   enable the strict step on the checkouts under DIR (as <DIR>/<owner>/<repo>)
@@ -210,6 +211,17 @@ fi
 
 # ---- strict -------------------------------------------------------------------------------------------------------------
 if want strict; then
+  # A read-only look before the strict check, for the tagging-host checklist: a directory this user cannot list, or that
+  # another user owns, under the source root is one the checker cannot read through (it fails closed on an unreadable
+  # directory). This only warns, never refuses; at most 20 directories are shown.
+  say "pre-flight: directories under $src_root this user cannot list or that another user owns"
+  odd=$(find "$src_root" -type d \( ! -perm -u+rx -o ! -user "$(id -un)" \) 2>/dev/null | head -20 || true)
+  if [ -n "$odd" ]; then
+    echo "WARNING: the strict check may fail closed on these directories (first 20 shown; this is a warning, not a refusal):"
+    printf '%s\n' "$odd" | sed 's/^/  /'
+  else
+    echo "none found"
+  fi
   say "strict check of every registered root under $src_root"
   python3 checker/deps_check.py check --all --src-root "$src_root" --mode strict --scan-native-sources || fail strict
 fi

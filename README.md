@@ -182,7 +182,9 @@ and a proxy that refuses every connection, `cargo` must fail to resolve a regist
 printing "Updating crates.io index". That shows `cargo`, started the way the steps start it, stays offline. Every step also passes
 `--offline`/`--locked` itself, and the script exports `CARGO_NET_OFFLINE=true`. What it does not look at: cargo configuration anywhere
 but `CARGO_HOME` (a project or parent-directory `.cargo/config.toml`, `--config` arguments), and the operating system's keychain.
-The tests for these refusals are in `checker/test_tagging_host_script.py`.
+The tests for these refusals are in `checker/test_tagging_host_script.py`. With `--src-root`, a read-only pre-flight before the strict
+step prints a `WARNING` (never a refusal; at most 20 lines) for directories under the source root that the checking user cannot list or that
+another user owns, since the checker fails closed on a directory it cannot read.
 
 Its last line says what exit status 0 means. With no `--steps` and no `--shard` it is `GATE PASSED, every step`. For any other run (an
 explicit `--steps` list, even one that names every step, or a `--shard`) it is `PARTIAL RUN, NOT THE GATE`, and the exit status is 0 all

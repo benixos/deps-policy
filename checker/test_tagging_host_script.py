@@ -107,6 +107,27 @@ class SelfCheck(unittest.TestCase):
         self.assertIn('steps="self,suite,sweep,audit,deny,ratchet"', text)  # the default run includes the audit of the equivalents
         self.assertIn("partial=1", text)
 
+    def test_the_strict_step_warns_about_directories_it_cannot_read_and_does_not_refuse(self) -> None:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root can list every directory, so there is nothing to warn about")
+        src = Path(self._tmp.name) / "src"
+        (src / "owner" / "locked").mkdir(parents=True)
+        (src / "owner" / "open").mkdir()
+        (src / "owner" / "locked").chmod(0o000)
+        try:
+            proc = self.run_script("--steps", "self,strict", "--src-root", str(src))
+        finally:
+            (src / "owner" / "locked").chmod(0o755)
+        self.assertIn("pre-flight: directories under", proc.stdout)
+        self.assertIn("WARNING: the strict check may fail closed on these directories", proc.stdout)
+        self.assertIn(f"  {src / 'owner' / 'locked'}", proc.stdout)
+        self.assertNotIn(f"  {src / 'owner' / 'open'}", proc.stdout)
+        self.assertNotIn("refusing", proc.stderr)  # a warning: the strict check itself still ran
+        self.assertIn("strict check of every registered root", proc.stdout)
+        clean = self.run_script("--steps", "self,strict", "--src-root", str(src))
+        self.assertIn("none found", clean.stdout)
+        self.assertNotIn("WARNING", clean.stdout)
+
     def test_help_lists_every_step_and_the_default_ones(self) -> None:
         proc = self.run_script("--help")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
