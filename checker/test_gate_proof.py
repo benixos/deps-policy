@@ -5328,6 +5328,33 @@ class SourceReading(unittest.TestCase):
         unreadable = read("c", "1.0.0", "a" * 64, v)
         self.assertEqual((unreadable.manifest, unreadable.verified_checksum, unreadable.files), ({}, False, []))
 
+    def test_sw_110b_a_stale_versioned_vendor_directory_is_skipped_for_the_unversioned_one(self) -> None:
+        read = deps_check.read_crate_source
+        v = self.base / "vendor"
+        # `foo-1.0.1/` holds an older manifest (1.0.0): it is not foo 1.0.1 and must not be read as it. `foo/` is.
+        write(v / "foo-1.0.1" / "Cargo.toml", '[package]\nname = "foo"\nversion = "1.0.0"\n')
+        (v / "foo-1.0.1" / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": "a" * 64}))
+        write(v / "foo" / "Cargo.toml", '[package]\nname = "foo"\nversion = "1.0.1"\nbuild = "build.rs"\n')
+        write(v / "foo" / "build.rs", "fn main() {}\n")
+        (v / "foo" / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": "b" * 64}))
+        src = read("foo", "1.0.1", "b" * 64, v)
+        self.assertEqual(src.manifest["package"]["version"], "1.0.1")
+        self.assertTrue(src.verified_checksum)
+        self.assertTrue(src.has_build_script)
+        self.assertIn("build.rs", src.files)
+        self.assertFalse(read("foo", "1.0.1", "a" * 64, v).verified_checksum)  # the stale directory's checksum is not used
+        # With only the stale directory there is nothing for 1.0.1; and a directory of the right version is used first.
+        shutil.rmtree(v / "foo")
+        self.assertIsNone(read("foo", "1.0.1", "a" * 64, v))
+        write(v / "foo-1.0.0" / "Cargo.toml", '[package]\nname = "foo"\nversion = "1.0.0"\n')
+        self.assertEqual(read("foo", "1.0.0", None, v).manifest["package"]["version"], "1.0.0")
+        write(v / "bar" / "Cargo.toml", '[package]\nname = "bar"\nversion = "2.0.0"\n')
+        self.assertIsNone(read("bar", "1.0.0", None, v))
+        write(v / "baz" / "Cargo.toml", "[package]\n")  # no version at all
+        self.assertIsNone(read("baz", "1.0.0", None, v))
+        write(v / "qux" / "Cargo.toml", "package = 5\n")
+        self.assertIsNone(read("qux", "1.0.0", None, v))
+
     def test_sw_111_a_cached_crate_file_is_verified_by_its_own_sha256(self) -> None:
         home = self.base / "cargo-home"
         crate = home / "registry" / "cache" / "index-1" / "c-1.0.0.crate"
@@ -6357,6 +6384,26 @@ class TreeParseClosure(unittest.TestCase):
         self.assertEqual([x.depth for x in nodes], [0, 1, 2])
         nodes = deps_check.parse_tree("|a v1.0.0|\n├── |b v1.0.0|\n│   └── |c v1.0.0|\n└── |d v1.0.0|\n")
         self.assertEqual([(x.name, x.depth) for x in nodes], [("a", 0), ("b", 1), ("c", 2), ("d", 1)])
+
+    def test_sw_200b_a_line_cannot_be_deeper_than_one_level_below_the_line_above_it(self) -> None:
+        # Anything else would make the line a root of its own, with a runtime scope and no parent: `evil` below is not
+        # a dependency of `app`, so it is refused rather than read as one more crate of the closure.
+        for bad in (
+            "|app v0.1.0 (/r)|\n        └── |evil v1.0.0|\n",
+            "|app v0.1.0 (/r)|\n└── |a v1.0.0|\n        └── |evil v1.0.0|\n",
+            "    └── |a v1.0.0|\n",  # a block that starts indented
+            "|a v1.0.0|\n\n└── |b v1.0.0|\n",  # a blank line ends the tree: the next line starts a new one at depth 0
+            "|a v1.0.0|\n├── |b v1.0.0|\n│   │   └── |c v1.0.0|\n",
+        ):
+            with self.subTest(bad):
+                with self.assertRaises(RuntimeError) as ctx:
+                    deps_check.parse_tree(bad)
+                self.assertIn("deeper than the line above it", str(ctx.exception))
+        # What cargo prints is accepted: one level down, any number of levels back up, a new tree after a blank line.
+        text = "|a v1.0.0|\n├── |b v1.0.0|\n│   └── |c v1.0.0|\n│       └── |d v1.0.0|\n└── |e v1.0.0|\n\n|f v1.0.0|\n└── |g v1.0.0|\n"
+        nodes = deps_check.parse_tree(text)
+        self.assertEqual([(n.name, n.depth, n.parent.name if n.parent else None) for n in nodes],
+                         [("a", 0, None), ("b", 1, "a"), ("c", 2, "b"), ("d", 3, "c"), ("e", 1, "a"), ("f", 0, None), ("g", 1, "f")])
 
     def test_sw_201_a_directory_name_with_a_branch_mark_in_it_is_not_a_branch(self) -> None:
         (n,) = deps_check.parse_tree("|a v1.0.0 (/r/├── x/└── y)|\n")

@@ -4047,3 +4047,33 @@ id = "DEP-9/tree-source-matched-not-anchored"
 rule = "DEP-9"
 old = "_ABS_PATH_RE = re.compile(r\"^(?:/|[A-Za-z]:[\\\\/])\")"
 new = "_ABS_PATH_RE = re.compile(r\"(?:/|[A-Za-z]:[\\\\/])\")"
+
+[[mutant]]
+id = "DEP-5/vendored-version-unchecked"
+rule = "DEP-5"
+old = "            if not isinstance(pkg, dict) or pkg.get(\"version\") != version:\n                continue"
+new = "            if not isinstance(pkg, dict):\n                continue"
+
+[[mutant]]
+id = "DEP-5/vendored-version-package-unchecked"
+rule = "DEP-5"
+old = "            if not isinstance(pkg, dict) or pkg.get(\"version\") != version:\n                continue"
+new = "            if pkg.get(\"version\") != version:\n                continue"
+
+[[mutant]]
+id = "DEP-9/tree-depth-jump-allowed"
+rule = "DEP-9"
+old = "        if depth > len(stack):\n"
+new = "        if False:\n"
+
+[[mutant]]
+id = "DEP-9/tree-depth-one-level-refused"
+rule = "DEP-9"
+old = "        if depth > len(stack):\n"
+new = "        if depth >= len(stack):\n"
+
+[[mutant]]
+id = "DEP-9/tree-depth-jump-parent-lost"
+rule = "DEP-9"
+old = "parent = stack[depth - 1] if depth > 0 else None"
+new = "parent = None"

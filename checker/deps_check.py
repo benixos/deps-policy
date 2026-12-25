@@ -912,8 +912,12 @@ def parse_tree(text: str) -> list[Node]:
         if source is not None:
             src = ("path:" + source) if _ABS_PATH_RE.match(source) else source
         feats = [f for f in fm.group("feat").split(",") if f]
+        if depth > len(stack):
+            # cargo prints a package one level below the previous line at most. A line that jumps further (or starts a block
+            # indented) would otherwise become a root of its own with a runtime scope: refuse it, as every other odd line.
+            raise RuntimeError(f"cargo tree line is {depth - len(stack)} level(s) deeper than the line above it: {raw!r}")
         stack = stack[:depth]
-        parent = stack[depth - 1] if depth > 0 and len(stack) >= depth else None
+        parent = stack[depth - 1] if depth > 0 else None
         edge = "root" if parent is None else parent.current_kind
         node = Node(m.group("name"), m.group("ver"), src, proc_macro, feats, depth, edge, parent)
         # scope of this occurrence
