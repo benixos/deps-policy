@@ -144,9 +144,10 @@ jobs:
       - name: Every action is pinned to a full commit SHA
         run: |
           set -eu
-          bad=$(grep -rnE '^\s*(-\s*)?uses:' .github/workflows | grep -vE 'uses:\s*[^@[:space:]]+@[0-9a-f]{40}(\s|$)' || true)
-          if [ -n "$bad" ]; then echo "unpinned action reference:"; echo "$bad"; exit 1; fi
+          if bad=$(grep -rnE '^\s*(-\s*)?uses:' .github/workflows | grep -vE 'uses:\s*[^@[:space:]]+@[0-9a-f]{40}(\s|$)'); then echo "unpinned action reference:"; echo "$bad"; exit 1; fi
           echo "all action references are SHA-pinned"
+      - name: No dangerous workflow patterns (pull_request_target, write permissions, swallowed failures, unpinned or piped installs)
+        run: python3 -I checker/workflow_hygiene.py --repo .
       - name: No internal references, private submodules or agent context in a public repo
         run: |
           set -eu
