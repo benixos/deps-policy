@@ -6965,6 +6965,26 @@ class VersionRules(unittest.TestCase):
         )
         self.assertEqual((plain.allow_direct_duplicate, plain.upstream_blocker), (False, ""))
 
+    def test_sw_165c_the_command_line_has_no_way_to_hand_the_checker_another_pair(self) -> None:
+        import ast
+
+        tree = ast.parse((HERE / "deps_check.py").read_text(encoding="utf-8"))
+        users = set()
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)} | {n.arg for n in ast.walk(fn) if isinstance(n, ast.arg)}
+                kws = {k.arg for n in ast.walk(fn) if isinstance(n, ast.Call) for k in n.keywords}
+                if "allowed_direct_pairs" in names | kws:
+                    users.add(fn.name)
+        # Only the loader and the skip parser take the seam; main(), the sub-commands and the parser never see it.
+        self.assertEqual(users, {"load_policy", "_parse_skip"})
+        text = (HERE / "deps_check.py").read_text(encoding="utf-8")
+        parser_src = text[text.index("def build_parser"):text.index("def main(")]
+        for needle in ("pair", "DEPS_CHECK_DIRECT", "allow_direct", "environ"):
+            self.assertNotIn(needle, parser_src)
+        # Nothing reads the pair from the environment: the constant is the only source besides the seam.
+        self.assertNotRegex(text, r"environ[^\n]*(PAIR|DIRECT_DUP)")
+
     def test_sw_166_a_skip_outside_the_pair_is_a_policy_error_through_the_command_line(self) -> None:
         # No seam here: this is the real CLI, in a subprocess, against a copy of the real public policy.
         base = Path(tempfile.mkdtemp(prefix="deps-pair-"))
