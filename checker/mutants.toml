@@ -3840,8 +3840,51 @@ new = "for name in [*filenames]:"
 [[mutant]]
 id = "DEP-1/control-name-walk-enters-skip-dirs"
 rule = "DEP-1"
-old = "        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)\n    for p in tracked"
+old = "        dirnames[:] = sorted(x for x in dirnames if x not in NAME_SCAN_SKIP_DIRS)\n    for p in tracked"
 new = "        dirnames[:] = sorted(dirnames)\n    for p in tracked"
+
+[[mutant]]
+id = "DEP-1/control-name-walk-skips-build-dirs"
+rule = "DEP-1"
+old = "        dirnames[:] = sorted(x for x in dirnames if x not in NAME_SCAN_SKIP_DIRS)\n    for p in tracked"
+new = "        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)\n    for p in tracked"
+
+[[mutant]]
+id = "DEP-1/name-scan-skip-target"
+rule = "DEP-1"
+old = "NAME_SCAN_SKIP_DIRS = frozenset({\".git\"})"
+new = "NAME_SCAN_SKIP_DIRS = frozenset({\".git\", \"target\"})"
+
+[[mutant]]
+id = "DEP-1/name-scan-skip-node-modules"
+rule = "DEP-1"
+old = "NAME_SCAN_SKIP_DIRS = frozenset({\".git\"})"
+new = "NAME_SCAN_SKIP_DIRS = frozenset({\".git\", \"node_modules\"})"
+
+[[mutant]]
+id = "DEP-1/control-name-walk-ignores-unreadable"
+rule = "DEP-1"
+old = "for dirpath, dirnames, filenames in os.walk(repo, onerror=cannot_list):"
+new = "for dirpath, dirnames, filenames in os.walk(repo):"
+
+[[mutant]]
+id = "DEP-1/control-name-walk-follows-symlinks"
+rule = "DEP-1"
+old = "for dirpath, dirnames, filenames in os.walk(repo, onerror=cannot_list):"
+new = "for dirpath, dirnames, filenames in os.walk(repo, onerror=cannot_list, followlinks=True):"
+
+[[mutant]]
+id = "DEP-1/unreadable-dir-never-reported"
+rule = "DEP-1"
+code = "unreadable-dir"
+old = "        for p, why in sorted(unreadable.items())\n    ]"
+new = "        for p, why in []\n    ]"
+
+[[mutant]]
+id = "DEP-1/unreadable-dir-findings-unsorted"
+rule = "DEP-1"
+old = "        for p, why in sorted(unreadable.items())\n    ]"
+new = "        for p, why in list(unreadable.items())\n    ]"
 
 [[mutant]]
 id = "DEP-1/control-name-never-reported"

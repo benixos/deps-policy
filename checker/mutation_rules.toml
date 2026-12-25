@@ -14,7 +14,7 @@ schema = 1
 id = "DEP-1"
 title = "default deny: name, exact version and lock checksum; scopes; privileged features; path crates; symlinks"
 required = true
-codes = ["unlisted", "checksum-mismatch", "scope-unlisted", "features-unruled", "features-unlisted", "path-not-first-party", "path-outside-repo", "symlink", "lock-mismatch", "source-unavailable", "unsafe-path-name"]
+codes = ["unlisted", "checksum-mismatch", "scope-unlisted", "features-unruled", "features-unlisted", "path-not-first-party", "path-outside-repo", "symlink", "lock-mismatch", "source-unavailable", "unsafe-path-name", "unreadable-dir"]
 functions = []
 
 [[rule]]
