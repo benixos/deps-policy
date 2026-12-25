@@ -30,7 +30,7 @@ class SelfCheck(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_script(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        clean = {k: v for k, v in os.environ.items() if not (k.startswith("CARGO_") and ("TOKEN" in k or "CREDENTIAL" in k))}
+        clean = {k: v for k, v in os.environ.items() if k != "RATCHET_BASE" and not (k.startswith("CARGO_") and ("TOKEN" in k or "CREDENTIAL" in k))}
         clean["CARGO_HOME"] = str(self.home)
         clean.update(env or {})
         return subprocess.run(["sh", str(SCRIPT), *args], capture_output=True, text=True, env=clean, timeout=300)
@@ -185,7 +185,7 @@ class Arguments(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_script(self, *args: str, cwd: Path | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
-        clean = {k: v for k, v in os.environ.items() if not (k.startswith("CARGO_") and ("TOKEN" in k or "CREDENTIAL" in k))}
+        clean = {k: v for k, v in os.environ.items() if k != "RATCHET_BASE" and not (k.startswith("CARGO_") and ("TOKEN" in k or "CREDENTIAL" in k))}
         clean["CARGO_HOME"] = str(self.home)
         clean.update(env or {})
         return subprocess.run(
