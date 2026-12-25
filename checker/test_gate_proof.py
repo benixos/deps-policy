@@ -72,6 +72,7 @@ VENDORED = {
     ("delta", "1.0.0"): {"deps": {"gamma": "2"}},
     ("epsilon", "1.0.0"): {"deps": {"gamma": "3"}},
     ("fpgamma", "1.0.0"): {"deps": {"gamma": "1"}},
+    ("fpindirect", "1.0.0"): {"deps": {"alpha": "1"}},
     ("beta", "1.0.0"): {},
     ("omega", "1.0.0"): {},
     ("macro-a", "1.0.0"): {"proc_macro": True},
@@ -514,7 +515,22 @@ class GateProof(unittest.TestCase):
         self.fx.lock()
         self.assertEqual(self.fx.check("strict")[0], deps_check.EXIT_OK)
 
-        # Case A: a published first-party crate (first_party.toml) also depends on gamma 1 -> refused.
+        # Indirect reach through a first-party crate (workspace -> fpindirect [first-party] -> alpha [third-party] -> gamma 1)
+        # is allowed because the immediate parent pinning the older version is a third-party registry crate (`alpha`).
+        self.fx.app_deps.pop("alpha")
+        self.fx.app_deps["fpindirect"] = '"1"'
+        self.fx.published = ["fpindirect"]
+        self.fx.write_app()
+        self.fx.write_policy()
+        self.fx.lock()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual((rc, findings), (deps_check.EXIT_OK, []), out)
+
+        # Restore direct alpha, then test direct first-party reach of the older version.
+        self.fx.app_deps.pop("fpindirect")
+        self.fx.app_deps["alpha"] = '"1"'
+
+        # Case A: a published first-party crate (first_party.toml) directly depends on gamma 1 -> refused.
         self.fx.published = ["fpgamma"]
         self.fx.app_dev["fpgamma"] = '"1"'
         self.fx.write_app()
@@ -570,12 +586,20 @@ class GateProof(unittest.TestCase):
             f'expires = {NEAR}\nallow_direct_duplicate = "true"\nupstream_blocker = "alpha 1.0.0"',
             "must be a boolean",
         )
-        # Every crypto and RNG family crate is refused at policy load time.
+        # Every crypto, TLS and secret-handling family crate is refused at policy load time.
         denied = (
-            "sha2", "rand", "rand_core", "rand_chacha", "rand_os", "rand_pcg", "rand-core",
-            "getrandom", "chacha20poly1305", "curve25519-dalek", "curve25519_dalek",
-            "ed25519-dalek", "hpke", "ring", "rustls", "x25519-dalek",
-            "aes-gcm", "aes_gcm", "aead", "blake3", "argon2", "hmac", "SHA2", "Ring",
+            "aead", "aes", "aes-gcm", "aes_gcm", "aes-gcm-siv", "argon2",
+            "aws-lc-rs", "aws-lc-sys", "blake2", "blake3", "chacha20",
+            "chacha20poly1305", "cipher", "constant-time-eq", "constant_time_eq",
+            "crypto-common", "curve25519-dalek", "curve25519_dalek", "digest",
+            "ecdsa", "ed25519", "ed25519-dalek", "getrandom", "hkdf", "hmac",
+            "hpke", "hyper-rustls", "k256", "native-tls", "openssl", "openssl-sys",
+            "p256", "p384", "pbkdf2", "poly1305", "rand", "rand_core", "rand_chacha",
+            "rand_os", "rand_pcg", "rand-core", "ring", "rsa", "rustls",
+            "rustls-webpki", "rustls_pki_types", "scrypt", "sha1", "sha1-smol",
+            "sha1_smol", "sha2", "sha3", "signature", "subtle", "tokio-rustls",
+            "tokio_rustls", "universal-hash", "webpki-roots", "webpki_roots",
+            "x25519-dalek", "zeroize", "SHA2", "Ring",
         )
         for name in denied:
             with self.subTest(name):
@@ -6698,12 +6722,20 @@ class VersionRules(unittest.TestCase):
             ["duplicate-direct"],
         )
 
-        # Guardrail 4: crypto and RNG families are refused in _check_duplicates even if a SkipEntry is constructed directly.
+        # Guardrail 4: crypto, TLS and secret-handling families are refused in _check_duplicates even if a SkipEntry is constructed directly.
         denied = (
-            "sha2", "rand", "rand_core", "rand_chacha", "rand_os", "rand_pcg", "rand-core",
-            "getrandom", "chacha20poly1305", "curve25519-dalek", "curve25519_dalek",
-            "ed25519-dalek", "hpke", "ring", "rustls", "x25519-dalek",
-            "aes-gcm", "aes_gcm", "aead", "blake3", "argon2", "hmac", "SHA2", "Ring",
+            "aead", "aes", "aes-gcm", "aes_gcm", "aes-gcm-siv", "argon2",
+            "aws-lc-rs", "aws-lc-sys", "blake2", "blake3", "chacha20",
+            "chacha20poly1305", "cipher", "constant-time-eq", "constant_time_eq",
+            "crypto-common", "curve25519-dalek", "curve25519_dalek", "digest",
+            "ecdsa", "ed25519", "ed25519-dalek", "getrandom", "hkdf", "hmac",
+            "hpke", "hyper-rustls", "k256", "native-tls", "openssl", "openssl-sys",
+            "p256", "p384", "pbkdf2", "poly1305", "rand", "rand_core", "rand_chacha",
+            "rand_os", "rand_pcg", "rand-core", "ring", "rsa", "rustls",
+            "rustls-webpki", "rustls_pki_types", "scrypt", "sha1", "sha1-smol",
+            "sha1_smol", "sha2", "sha3", "signature", "subtle", "tokio-rustls",
+            "tokio_rustls", "universal-hash", "webpki-roots", "webpki_roots",
+            "x25519-dalek", "zeroize", "SHA2", "Ring",
         )
         for name in denied:
             with self.subTest(name):

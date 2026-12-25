@@ -911,10 +911,16 @@ old = "if _is_direct_skip_denied(name):\n        return False"
 new = "if False:\n        return False"
 
 [[mutant]]
-id = "DEP-4/direct-skip-denylist-prefix-dropped"
+id = "DEP-4/direct-skip-denylist-rand-prefix-dropped"
 rule = "DEP-4"
-old = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\",)"
-new = "DIRECT_SKIP_DENY_PREFIXES = ()"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\", \"rustls-\")"
+new = "DIRECT_SKIP_DENY_PREFIXES = (\"rustls-\",)"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-rustls-prefix-dropped"
+rule = "DEP-4"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\", \"rustls-\")"
+new = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\",)"
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-underscore-not-folded"
@@ -931,20 +937,20 @@ new = "norm = name.replace(\"_\", \"-\")"
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-sha2"
 rule = "DEP-4"
-old = "        \"sha2\",\n        \"x25519-dalek\","
-new = "        \"x25519-dalek\","
+old = "        \"sha2\",\n        \"sha3\","
+new = "        \"sha3\","
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-getrandom"
 rule = "DEP-4"
-old = "        \"getrandom\",\n        \"hmac\","
-new = "        \"hmac\","
+old = "        \"getrandom\",\n        \"hkdf\","
+new = "        \"hkdf\","
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-ring"
 rule = "DEP-4"
-old = "        \"ring\",\n        \"rustls\","
-new = "        \"rustls\","
+old = "        \"ring\",\n        \"rsa\","
+new = "        \"rsa\","
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-ed25519"
@@ -955,8 +961,20 @@ new = "        \"getrandom\","
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-blake3"
 rule = "DEP-4"
-old = "        \"blake3\",\n        \"chacha20poly1305\","
-new = "        \"chacha20poly1305\","
+old = "        \"blake3\",\n        \"chacha20\","
+new = "        \"chacha20\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-webpki-roots"
+rule = "DEP-4"
+old = "        \"webpki-roots\",\n        \"x25519-dalek\","
+new = "        \"x25519-dalek\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-zeroize"
+rule = "DEP-4"
+old = "        \"x25519-dalek\",\n        \"zeroize\","
+new = "        \"x25519-dalek\","
 
 [[mutant]]
 id = "OVERLAY/overlay-direct-skip-upstream-blocker-allowed"

@@ -102,29 +102,62 @@ _TARGET_MAX_LEN = 64
 OVERLAY_SKIP_MAX_DAYS = 90
 # DJ-1 narrow direct-duplicate escape (public policy/skip.toml only): shares the same 90-day expiry cap (UTC today).
 DIRECT_SKIP_MAX_DAYS = 90
-# DJ-1: crypto and RNG families may never use the direct-duplicate escape. Matched against the canonical crates.io
-# spelling (lowercase, '_' folded to '-'): exact names below, plus the `rand-*` prefix (covering rand_core, rand_chacha,
-# rand_os, rand_pcg, etc.).
+# DJ-1: crypto, TLS and secret-handling families may never use the direct-duplicate escape. Matched against the
+# canonical crates.io spelling (lowercase, '_' folded to '-'): exact names below, plus the `rand-*` and `rustls-*`
+# prefixes (covering rand_core, rand_chacha, rand_os, rand_pcg, rustls-webpki, rustls-pki-types, etc.).
 DIRECT_SKIP_DENYLIST = frozenset(
     {
         "aead",
+        "aes",
         "aes-gcm",
+        "aes-gcm-siv",
         "argon2",
+        "aws-lc-rs",
+        "aws-lc-sys",
+        "blake2",
         "blake3",
+        "chacha20",
         "chacha20poly1305",
+        "cipher",
+        "constant-time-eq",
+        "crypto-common",
         "curve25519-dalek",
+        "digest",
+        "ecdsa",
+        "ed25519",
         "ed25519-dalek",
         "getrandom",
+        "hkdf",
         "hmac",
         "hpke",
+        "hyper-rustls",
+        "k256",
+        "native-tls",
+        "openssl",
+        "openssl-sys",
+        "p256",
+        "p384",
+        "pbkdf2",
+        "poly1305",
         "rand",
         "ring",
+        "rsa",
         "rustls",
+        "scrypt",
+        "sha1",
+        "sha1-smol",
         "sha2",
+        "sha3",
+        "signature",
+        "subtle",
+        "tokio-rustls",
+        "universal-hash",
+        "webpki-roots",
         "x25519-dalek",
+        "zeroize",
     }
 )
-DIRECT_SKIP_DENY_PREFIXES = ("rand-",)
+DIRECT_SKIP_DENY_PREFIXES = ("rand-", "rustls-")
 
 # first_party.toml: the studio's own published crates. Each is named exactly (no prefix, no glob) and must be owned on
 # crates.io by this team; `check-first-party --online` is the one place that verifies it.
@@ -2257,7 +2290,7 @@ def render_deny(policy: Policy) -> str:
             continue
         lines.append(f'    {{ crate = "{r.name}", reason = "{_esc(r.reason)}" }},')
     lines.append("]")
-    lines.append("# DEP-4: dated skip list for transitive semver duplicates (expiry enforced by the checker).")
+    lines.append("# DEP-4: dated skip list for semver duplicates (expiry enforced by the checker).")
     lines.append("skip = [")
     grouped: dict[tuple[str, str], list[SkipEntry]] = {}
     for s in policy.skips:
