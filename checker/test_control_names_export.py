@@ -9,6 +9,7 @@ Run: python3 -m unittest discover -s checker -p 'test_*.py' -v   (needs only pyt
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -17,6 +18,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import deps_check
 from test_gate_proof import Fixture, codes, write
@@ -131,6 +133,120 @@ class ScanUnit(unittest.TestCase):
             os.chmod(locked, 0o755)  # tearDown must be able to delete it
         self.assertEqual((f.code, f.crate), ("unreadable-dir", "target/locked"))
         self.assertIn("fail closed", f.message)
+
+
+class UnreadableDirectories(unittest.TestCase):
+    """What `unreadable-dir` is, exactly: the mode for the checking user decides, never the owner or the name. These tests
+    change modes, so they skip as root (root lists everything); the EPERM and root-less cases below do not need a mode."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-ctrl-")
+        self.repo = Path(self._tmp.name)
+        self.locked: list[Path] = []
+
+    def tearDown(self) -> None:
+        for path in reversed(self.locked):  # the outermost first: the inner ones cannot be reached before it
+            os.chmod(path, 0o755)
+        self._tmp.cleanup()
+
+    def lock(self, rel: str, mode: int, *, files: tuple[str, ...] = ("f.txt",)) -> Path:
+        """Make ``rel`` a directory holding ``files`` and a bad name, then take its mode away. Inner directories are locked first."""
+        if os.geteuid() == 0:
+            self.skipTest("root can list a directory of any mode")
+        path = self.repo / rel if rel != "." else self.repo
+        for name in files:
+            write(path / name, "x\n")
+        if rel != ".":
+            write(path / ODD / "f.txt", "x\n")
+        os.chmod(path, mode)
+        self.locked.append(path)
+        return path
+
+    def found(self) -> list[tuple[str, str]]:
+        return [(f.code, f.crate) for f in deps_check._scan_control_names(self.repo, "r", None)]
+
+    def test_a_several_unreadable_directories_are_all_reported_in_sorted_order(self) -> None:
+        # Planted so that sorted order (a/b/deep first) differs from walk order (top level first) and from depth order.
+        names = ["zz", "target/cache", "node_modules/pkg", "a/b/deep", "crates/app/target"]
+        for rel in names:
+            self.lock(rel, 0o111)
+        self.assertEqual(self.found(), [("unreadable-dir", n) for n in sorted(names)])
+
+    def test_b_unreadable_inside_node_modules_and_deeper_is_reported(self) -> None:
+        self.lock("node_modules/pkg/lib/inner", 0o111)
+        self.assertEqual(self.found(), [("unreadable-dir", "node_modules/pkg/lib/inner")])
+
+    def test_c_mode_0000_and_0111_fail_closed_and_0555_passes(self) -> None:
+        self.lock("none", 0o000)
+        self.lock("exec_only", 0o111)
+        self.lock("read_exec", 0o555, files=("ok.txt",))
+        # A 0555 directory is listable and traversable; the planted bad name inside it is found, not reported as unreadable.
+        self.assertEqual(self.found(), [("unreadable-dir", "exec_only"), ("unreadable-dir", "none"), ("unsafe-path-name", f"read_exec/{ODD}")])
+
+    def test_d_only_the_outermost_of_nested_unreadable_directories_is_reported(self) -> None:
+        self.lock("outer/inner", 0o111)  # inner first, then the directory that hides it
+        self.lock("outer", 0o111)
+        self.assertEqual(self.found(), [("unreadable-dir", "outer")])
+
+    def test_e_a_listable_but_not_traversable_directory_reports_each_subdirectory(self) -> None:
+        # 0444: the names in it can be read, nothing under it can be entered. A bad file name directly inside is still found.
+        ro = self.lock("ro", 0o444, files=())
+        os.chmod(ro, 0o755)
+        for rel in ["sub1/x", "sub2/x", "f\ng.txt"]:
+            write(ro / rel, "x\n")
+        os.chmod(ro, 0o444)
+        self.assertEqual(
+            self.found(),
+            [  # the planted bad-named directory is a subdirectory too: it is named, and it cannot be entered
+                ("unreadable-dir", f"ro/{ODD}"), ("unreadable-dir", "ro/sub1"), ("unreadable-dir", "ro/sub2"),
+                ("unsafe-path-name", "ro/f\ng.txt"), ("unsafe-path-name", f"ro/{ODD}"),
+            ],
+        )
+
+    def test_f_a_symlink_to_an_unreadable_directory_outside_the_tree_is_not_flagged(self) -> None:
+        outside = Path(self._tmp.name + "-outside")
+        self.addCleanup(shutil.rmtree, outside, True)
+        write(outside / "d" / "f.txt", "x\n")
+        os.chmod(outside / "d", 0o111)
+        self.addCleanup(os.chmod, outside / "d", 0o755)
+        if os.geteuid() == 0:
+            self.skipTest("root can list a directory of any mode")
+        write(self.repo / "node_modules" / "ok" / "f.txt", "x\n")
+        try:
+            os.symlink(outside / "d", self.repo / "node_modules" / "lnk")
+        except OSError as exc:
+            self.skipTest(f"cannot symlink: {exc}")
+        self.assertEqual(self.found(), [])
+
+    def test_g_an_unreadable_repository_root_is_reported_as_the_root(self) -> None:
+        self.lock(".", 0o111, files=())
+        self.assertEqual(self.found(), [("unreadable-dir", ".")])
+
+    def test_h_an_eperm_from_the_walk_is_reported_like_an_eacces(self) -> None:
+        # macOS privacy protection (TCC) answers a listing with EPERM, not EACCES; no mode is involved, so root does not skip it.
+        denied = str(self.repo / "target" / "tcc")
+
+        def fake_walk(top, onerror=None, **_kw):
+            onerror(PermissionError(errno.EPERM, "Operation not permitted", denied))
+            yield str(top), [], []
+
+        with mock.patch.object(deps_check.os, "walk", fake_walk):
+            (f,) = deps_check._scan_control_names(self.repo, "r", None)
+        self.assertEqual((f.code, f.crate), ("unreadable-dir", "target/tcc"))
+        self.assertIn("Operation not permitted", f.message)
+
+    def test_i_an_error_with_no_filename_is_still_a_finding(self) -> None:
+        def fake_walk(top, onerror=None, **_kw):
+            onerror(OSError(errno.EIO, "Input/output error"))
+            yield str(top), [], []
+
+        with mock.patch.object(deps_check.os, "walk", fake_walk):
+            self.assertEqual([(f.code, f.crate) for f in deps_check._scan_control_names(self.repo, "r", None)], [("unreadable-dir", ".")])
+
+    def test_j_a_readable_tree_has_no_such_finding(self) -> None:
+        write(self.repo / "target" / "debug" / "f.txt", "x\n")
+        write(self.repo / "node_modules" / "p" / "f.txt", "x\n")
+        self.assertEqual(self.found(), [])
 
 
 @unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
