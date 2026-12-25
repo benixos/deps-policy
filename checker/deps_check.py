@@ -1458,9 +1458,19 @@ def _scan_control_names(repo: Path, rid: str, tracked: list[str] | None) -> list
     refuses the name itself, from the working tree and from the names git tracks, so that nothing depends on a forged
     line being caught later. Symlinked directories are listed (os.walk does not enter them). Unlike the other scans this one also
     walks ``target/`` and ``node_modules/`` (never ``.git``): an export has no index to fall back on, and a build directory
-    is the easiest place to plant a name."""
+    is the easiest place to plant a name. A directory that cannot be listed is the finding `unreadable-dir`, never silence."""
     bad: set[str] = set()
-    for dirpath, dirnames, filenames in os.walk(repo):
+    unreadable: dict[str, str] = {}
+
+    def cannot_list(exc: OSError) -> None:  # os.walk drops a directory it cannot list unless told: its names are unseen
+        where = Path(os.fsdecode(exc.filename or repo))
+        try:
+            where = where.relative_to(repo)
+        except ValueError:
+            pass
+        unreadable[where.as_posix()] = exc.strerror or type(exc).__name__
+
+    for dirpath, dirnames, filenames in os.walk(repo, onerror=cannot_list):
         d = Path(dirpath)
         for name in [*dirnames, *filenames]:
             if _CONTROL_RE.search(name):
@@ -1470,6 +1480,14 @@ def _scan_control_names(repo: Path, rid: str, tracked: list[str] | None) -> list
         if _CONTROL_RE.search(p):
             bad.add(p)
     return [
+        Finding(
+            "unreadable-dir",
+            rid,
+            f"{p!r}: a directory that cannot be listed ({why}) may hide a name with a control character; refusing (fail closed)",
+            p,
+        )
+        for p, why in sorted(unreadable.items())
+    ] + [
         Finding(
             "unsafe-path-name",
             rid,
