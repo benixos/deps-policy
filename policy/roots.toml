@@ -31,6 +31,7 @@ first_party = [
     { name = "benix-serve", path = "crates/benix-serve" },
     { name = "benix-spawn", path = "crates/benix-spawn" },
     { name = "benix-status", path = "crates/benix-status" },
+    { name = "benix-steward", path = "crates/benix-steward" },
     { name = "benix-supervisor-core", path = "crates/benix-supervisor-core" },
     { name = "venue-ctl", path = "crates/venue-ctl" },
     { name = "venue-keepalive", path = "crates/venue-keepalive" },

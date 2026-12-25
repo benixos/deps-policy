@@ -33,6 +33,15 @@ ruled_by = "DJ, 2026-12-18"
 note = "benixos/benixos#72 (0.2 row 11 privileged helper); 22 on x86_64 Linux/macOS (5 build-time crates from curve25519-dalek-derive SIMD), 17 on aarch64; zero serde, zero sockets."
 
 [[artifact]]
+id = "benix-steward"
+root = "benixos"
+package = "benix-steward"
+baseline = 51
+ceiling = 51
+ruled_by = "DJ (delegated), 2026-12-25: assumption for DJ review"
+note = "benixos ae0353e (0.3 row 6, the steward's first slices; library plus the offline genesis command, default features, storage-kit 0.4.0 with default-features = false); 51 on x86_64 Linux and x86_64 macOS, 50 on aarch64 Linux and aarch64 macOS. Not privileged yet: recommended (the steward holds the realm key), but it needs allowed_features entries first; see the PR that adds this artifact."
+
+[[artifact]]
 id = "venue-ctl"
 root = "benixos"
 package = "venue-ctl"

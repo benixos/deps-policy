@@ -23,6 +23,14 @@ version = "0.22.1"
 reason = "transitive, venue-node only, beside 0.23.1 everywhere else"
 expires = 2027-03-31
 
+# benix-steward (0.3 row 6): slashbuilder-storage-kit 0.4.0 uses getrandom 0.2.17 directly, beside 0.4.3 via hpke 0.15.3.
+[[skip]]
+root = "benixos"
+name = "getrandom"
+version = "0.2.17"
+reason = "R25: getrandom exempt until upstream converges"
+expires = 2027-06-30
+
 # slash-builder/identity-kit 351ecd2 (most go with oauth2/reqwest at the 0.2 row 26 split and 0.3.0)
 
 [[skip]]
