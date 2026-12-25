@@ -4212,8 +4212,10 @@ class CommittedNativeRulingsOnTheChecker(unittest.TestCase):
 
 
 class CommittedSkipEntries(unittest.TestCase):
-    """The dated skips of 2026-12-24 for the message-kit and errand-kit roots: transitive duplicates only, each with a real reason
-    and a date inside the registry's habit (2027-03-31, or 2027-06-30 for syn and getrandom under R25)."""
+    """The dated skips for the public line roots (message-kit and errand-kit of 2026-12-24, substrate-kit, fabric-kit, inference-kit
+    and storage-kit of 2026-12-25): transitive duplicates only, each with a real reason and a date inside the registry's habit
+    (2027-03-31, or 2027-06-30 for syn and getrandom under R25). No entry is for a direct dependency: DEP-4 never lets a skip
+    hide one."""
 
     D = __import__("datetime").date
     MESSAGE_KIT = {("syn", "2.0.119"): D(2027, 6, 30)}
@@ -4223,6 +4225,50 @@ class CommittedSkipEntries(unittest.TestCase):
         ("indexmap", "1.9.3"): D(2027, 3, 31),
         ("hashbrown", "0.12.3"): D(2027, 3, 31),
     }
+    SUBSTRATE_KIT = {
+        ("syn", "2.0.119"): D(2027, 6, 30),
+        ("getrandom", "0.2.17"): D(2027, 6, 30),
+        ("base64", "0.13.1"): D(2027, 3, 31),
+        ("base64", "0.22.1"): D(2027, 3, 31),
+        ("http", "0.2.12"): D(2027, 3, 31),
+        ("thiserror-impl", "1.0.69"): D(2027, 3, 31),
+    }
+    FABRIC_KIT = {
+        ("syn", "2.0.119"): D(2027, 6, 30),
+        ("getrandom", "0.2.17"): D(2027, 6, 30),
+        ("itertools", "0.13.0"): D(2027, 3, 31),
+        ("socket2", "0.5.10"): D(2027, 3, 31),
+        ("thiserror-impl", "1.0.69"): D(2027, 3, 31),
+    }
+    INFERENCE_KIT = {
+        ("syn", "2.0.119"): D(2027, 6, 30),
+        ("getrandom", "0.2.17"): D(2027, 6, 30),
+        ("getrandom", "0.3.4"): D(2027, 6, 30),
+        ("base64", "0.13.1"): D(2027, 3, 31),
+        ("base64", "0.22.1"): D(2027, 3, 31),
+        ("bitflags", "1.3.2"): D(2027, 3, 31),
+        ("fancy-regex", "0.17.0"): D(2027, 3, 31),
+        ("hashbrown", "0.16.1"): D(2027, 3, 31),
+        ("miniz_oxide", "0.8.9"): D(2027, 3, 31),
+        ("thiserror-impl", "1.0.69"): D(2027, 3, 31),
+    }
+    STORAGE_KIT = {
+        ("syn", "2.0.119"): D(2027, 6, 30),
+        ("http", "0.2.12"): D(2027, 3, 31),
+        ("http-body", "0.4.6"): D(2027, 3, 31),
+        ("digest", "0.10.7"): D(2027, 3, 31),
+        ("crypto-common", "0.1.7"): D(2027, 3, 31),
+        ("thiserror-impl", "1.0.69"): D(2027, 3, 31),
+    }
+    # Every reviewed root and its entries; identity-kit and benixos are older seeds and are not pinned here.
+    REVIEWED = {
+        "message-kit": MESSAGE_KIT,
+        "errand-kit": ERRAND_KIT,
+        "substrate-kit": SUBSTRATE_KIT,
+        "fabric-kit": FABRIC_KIT,
+        "inference-kit": INFERENCE_KIT,
+        "storage-kit": STORAGE_KIT,
+    }
 
     def setUp(self) -> None:
         self.policy = deps_check.load_policy(REPO_ROOT / "policy")
@@ -4231,8 +4277,8 @@ class CommittedSkipEntries(unittest.TestCase):
         return {(s.name, s.version): s.expires for s in self.policy.skips if s.root == root}
 
     def test_sk_01_each_root_carries_exactly_its_reviewed_entries(self) -> None:
-        self.assertEqual(self._for("message-kit"), self.MESSAGE_KIT)
-        self.assertEqual(self._for("errand-kit"), self.ERRAND_KIT)
+        for root, expected in self.REVIEWED.items():
+            self.assertEqual(self._for(root), expected, root)
 
     def test_sk_02_every_committed_skip_names_a_public_root_a_pinned_version_and_a_real_reason(self) -> None:
         public = set(self.policy.roots)
@@ -4241,7 +4287,7 @@ class CommittedSkipEntries(unittest.TestCase):
             self.assertFalse(s.overlay, s)
             self.assertTrue(re.fullmatch(r"\d+\.\d+\.\d+", s.version), s)  # one exact version, never a range
             self.assertNotIn("TODO", s.reason.upper(), s)
-            if s.root in ("message-kit", "errand-kit"):
+            if s.root in self.REVIEWED:
                 self.assertGreater(len(s.reason), 60, s)  # it says which crate pulls the old version in
 
     def test_sk_03_the_dates_follow_the_registry_habit(self) -> None:
