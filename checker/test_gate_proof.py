@@ -3667,9 +3667,13 @@ class CommittedFoundationAdmissions(unittest.TestCase):
             ("unicode-script", "0.5.9", "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"),
             ("unicode-security", "0.1.3", "4a23f3d0a5f302dbfdc8c5303c943c325e67cb478611bf1f44fb4c1520c64eb7"),
         ),
+        "SPEC_KIT": (
+            ("pulldown-cmark", "0.13.6", "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b", True),
+            ("pulldown-cmark-escape", "0.11.0", "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"),
+        ),
     }
-    SCOPES = {"STORAGE_KIT": ["runtime"], "UNICODE": ["runtime"]}
-    COUNTS = {"STORAGE_KIT": 18, "UNICODE": 3}
+    SCOPES = {"STORAGE_KIT": ["runtime"], "UNICODE": ["runtime"], "SPEC_KIT": ["dev"]}
+    COUNTS = {"STORAGE_KIT": 18, "UNICODE": 3, "SPEC_KIT": 2}
 
     # Named in the review and NOT admitted here: each needs its own look (the wasmtime closure, a release-candidate stubs crate).
     NOT_ADMITTED = {
