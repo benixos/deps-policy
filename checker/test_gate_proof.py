@@ -112,8 +112,8 @@ def write(path: Path, text: str) -> None:
     path.write_text(textwrap.dedent(text).lstrip(), encoding="utf-8")
 
 
-def make_vendor(vendor: Path) -> None:
-    for (name, ver), spec in VENDORED.items():
+def make_vendor(vendor: Path, specs: dict | None = None) -> None:
+    for (name, ver), spec in (VENDORED if specs is None else specs).items():
         d = vendor / f"{name}-{ver}"
         lines = ["[package]", f'name = "{name}"', f'version = "{ver}"', 'edition = "2021"']
         if spec.get("links"):
@@ -187,6 +187,9 @@ CONTROL_FOUNDATION = [
 
 class Fixture:
     extra_args: list[str] = []
+    detect_build_dependencies = ["cc", "cmake", "bindgen"]
+    detect_source_extensions = [".c", ".S", ".a"]
+    vendored = VENDORED  # the crates in the fixture's vendored registry; a subclass may add more
 
     def __init__(self, base: Path):
         self.base = base
@@ -195,7 +198,7 @@ class Fixture:
         self.policy = base / "policy"
         self.cargo_home = base / "cargo-home"
         self.cargo_home.mkdir()
-        make_vendor(self.vendor)
+        make_vendor(self.vendor, self.vendored)
         write(
             self.repo / "Cargo.toml",
             """
@@ -295,7 +298,8 @@ class Fixture:
         (self.policy / "exceptions.toml").write_text("schema = 1\n\n" + "\n\n".join(self.exceptions + self.patches) + "\n")
         (self.policy / "skip.toml").write_text("schema = 1\n\n" + "\n\n".join(self.skips) + "\n")
         (self.policy / "native.toml").write_text(
-            'schema = 1\n\n[detect]\nbuild_dependencies = ["cc", "cmake", "bindgen"]\nsource_extensions = [".c", ".S", ".a"]\n\n'
+            f"schema = 1\n\n[detect]\nbuild_dependencies = {json.dumps(self.detect_build_dependencies)}\n"
+            f"source_extensions = {json.dumps(self.detect_source_extensions)}\n\n"
             + "\n\n".join(self.native_allow + self.native_deny)
             + "\n"
         )
@@ -3579,37 +3583,343 @@ class CommittedZstdSysRuling(unittest.TestCase):
         self.assertNotIn('{ crate = "zstd-sys", reason', deny)
 
 
+# The native rulings of 2026-12-24 (DJ: allow, each pinned to exact versions), as the committed policy has them. Version lists are the
+# whole truth: a version not here is not ruled. `blake3` 1.8.7 and `cc` 1.11.2 were ruled before this batch (`cc` at 0.2, `blake3` in
+# #12 with `crc-fast`, which is proved in CommittedNativeRulings below and needs no fixture here). `cc` is here to prove that its one
+# ruled version still passes and that 1.14.0, which is on the Foundation list, is deliberately not ruled.
+NATIVE_RULED = {
+    "blake3": ["1.8.7", "1.8.9"],
+    "cc": ["1.11.2"],
+    "esaxx-rs": ["0.1.10"],
+    "fancy-regex": ["0.17.0", "0.19.2", "0.20.2"],
+    "nix": ["0.32.0"],
+    "rayon-core": ["1.13.0"],
+}
+# Versions that are not ruled and that a careless match could let through, for the checker-level proof. Each ruled version also gets
+# its patch + 1, a pre-release of it and (patch != 0: a digit appended, a prefix match; patch == 0: the next minor).
+NATIVE_EXTRA_REFUSED = {
+    "blake3": ["1.8.8"],  # between the two ruled versions
+    "cc": ["1.9.0", "1.13.0", "1.14.0", "1.15.0"],  # versions that locks have carried; the locks are held to 1.11.2 instead of ruling them
+    "esaxx-rs": ["0.1.9"],
+    "fancy-regex": ["0.18.0"],
+    "nix": ["0.31.4"],
+    "rayon-core": ["1.12.0"],
+}
+NATIVE_ALLOWED_FEATURES = ["cc", "cpp", "default", "fs", "kmod", "probe-cc"]  # the Foundation list is made to allow even the forbidden ones
+
+
+def native_neighbours(version: str) -> list[str]:
+    major, minor, patch = (int(x) for x in version.split("."))
+    return [f"{major}.{minor}.{patch + 1}", f"{version}-rc1", f"{major}.{minor}.{patch}0" if patch else f"{major}.{minor + 1}.0"]
+
+
+def _native_refused(name: str) -> list[str]:
+    out = list(NATIVE_EXTRA_REFUSED[name])
+    for v in NATIVE_RULED[name]:
+        out += [n for n in native_neighbours(v) if n not in NATIVE_RULED[name] and n not in out]
+    return out
+
+
+def _native_spec(name: str) -> dict:
+    """A vendored stand-in for one ruled crate: it ships a C file (so the source scan finds it native) and has the features and
+    the build script that matter to its ruling. Nothing here is compiled."""
+    shipped = {
+        "esaxx-rs": "src/esaxx.cpp",
+        "fancy-regex": "tests/oniguruma/test_utf8.c",
+        "nix": "test/test_kmod/hello_mod/hello.c",
+    }.get(name, "tests/probe.c")
+    spec: dict = {"files": {shipped: "/* shipped in the package and never compiled */\n"}}
+    if name == "esaxx-rs":
+        spec["files"]["src/esa.hxx"] = "/* a header: not an extension the source scan reads */\n"
+    probe = '[build-dependencies]\ncc = { version = "=1.0.0", optional = true }\n'
+    if name == "esaxx-rs":
+        spec.update(build_rs=True, extra_toml='[features]\ndefault = ["cpp"]\ncpp = ["cc"]\n' + probe)
+    elif name == "nix":
+        spec.update(build_rs=True, extra_toml='[features]\nfs = []\nkmod = []\nprobe-cc = ["dep:cc"]\n' + probe)
+    elif name == "rayon-core":
+        spec.update(build_rs=True, links="rayon-core", extra_toml='[features]\nprobe-cc = ["dep:cc"]\n' + probe)
+    elif name == "fancy-regex":
+        spec.update(extra_toml='[features]\nprobe-cc = ["dep:cc"]\n' + probe)
+    elif name == "blake3":
+        spec.update(build_rs=True)
+    return spec
+
+
+NATIVE_VENDORED = {
+    **VENDORED,
+    **{(n, v): _native_spec(n) for n in NATIVE_RULED for v in NATIVE_RULED[n] + _native_refused(n)},
+}
+
+
+def _render_allow(rule) -> str:
+    """The committed `[[allow]]` rule, written back as TOML, so that the checker is run against the committed text of the ruling."""
+    lines = ["[[allow]]", f"name = {json.dumps(rule.name)}", f"versions = {json.dumps(rule.versions)}"]
+    if rule.forbid_build_dependencies:
+        lines.append(f"forbid_build_dependencies = {json.dumps(rule.forbid_build_dependencies)}")
+    if rule.forbid_features:
+        lines.append(f"forbid_features = {json.dumps(rule.forbid_features)}")
+    lines.append(f"reason = {json.dumps(rule.reason)}")
+    return "\n".join(lines)
+
+
 class CommittedNativeRulings(unittest.TestCase):
-    """The native rulings of 2026-12-24 (DJ: allow `blake3` and `crc-fast`, version-pinned) and the rule that none is open-ended."""
+    """The native rulings of 2026-12-24 (DJ: allow, version-pinned) as committed in policy/native.toml: the pins are exact, none is
+    open-ended, the forbids that the security review required are there, and what was not ruled is still not ruled."""
 
     RULED = "DJ, 2026-12-24: allow, version-pinned: "
-    PINNED = {"blake3": "1.8.7", "crc-fast": "1.9.0"}
+    # (name, version) -> True when the reason need not start with RULED (a ruling made earlier, with its own text).
+    EARLIER = {("cc", "1.11.2")}
+    PINNED = {**NATIVE_RULED, "crc-fast": ["1.9.0"]}
+    # Names of the separate review: nothing about them is ruled here, and a ruling for another crate must not reach them.
+    NOT_RULED = ("wasmtime", "wasmtime-internal-fiber", "wit-component", "prettyplease", "bollard-stubs")
 
     def setUp(self) -> None:
         self.policy = deps_check.load_policy(REPO_ROOT / "policy")
 
-    def test_nr_01_each_is_allowed_at_exactly_one_version_with_a_reason(self) -> None:
-        for name, version in self.PINNED.items():
-            rules = [r for r in self.policy.native_allow if r.name == name]
-            self.assertEqual(len(rules), 1, name)
-            self.assertEqual(rules[0].versions, [version], name)
-            self.assertTrue(rules[0].reason.startswith(self.RULED), name)
-            self.assertGreater(len(rules[0].reason), len(self.RULED) + 120, name)  # it says what the crate is for and why it is native
+    def rules(self, name: str):
+        return [r for r in self.policy.native_allow if r.name == name]
+
+    def test_nr_01_each_version_is_allowed_by_exactly_one_rule_with_a_reason(self) -> None:
+        for name, versions in self.PINNED.items():
+            self.assertEqual(sorted(v for r in self.rules(name) for v in r.versions), sorted(versions), name)  # no version twice, none extra
             self.assertFalse([r for r in self.policy.native_deny if r.name == name], name)
-            self.assertIn((name, version), self.policy.foundation, f"{name} {version} is on the Foundation list")
+            for version in versions:
+                (rule,) = [r for r in self.rules(name) if version in r.versions]
+                if (name, version) not in self.EARLIER:
+                    self.assertTrue(rule.reason.startswith(self.RULED), (name, version))
+                    self.assertGreater(len(rule.reason), len(self.RULED) + 120, name)  # it says what the crate is for and why it is native
+                self.assertIn((name, version), self.policy.foundation, f"{name} {version} is on the Foundation list")
 
     def test_nr_02_the_reasons_say_what_each_crate_is_for(self) -> None:
-        by = {r.name: r.reason for r in self.policy.native_allow}
-        self.assertIn("studio hash", by["blake3"])
-        self.assertIn("cc", by["blake3"])
-        self.assertIn("aws-smithy-checksums", by["crc-fast"])
-        self.assertIn("build = false", by["crc-fast"])
+        def reason(name: str, version: str) -> str:
+            return next(r.reason for r in self.rules(name) if version in r.versions)
+
+        self.assertIn("studio hash", reason("blake3", "1.8.7"))
+        self.assertIn("cc", reason("blake3", "1.8.7"))
+        self.assertIn("studio hash", reason("blake3", "1.8.9"))
+        for fact in ("byte-for-byte", "seven files", "CMakeLists.txt", "60 vector loads", "16 bytes", "blake3_xof_many_avx512", "assert_ne!(N, 0)", "hash_many",
+                     "xof_many already returned early",
+                     "memory-safety", "constant_time_eq", "Foundation list"):
+            self.assertIn(fact, reason("blake3", "1.8.9"))  # what the new version was compared with, and how it differs
+        self.assertIn("aws-smithy-checksums", reason("crc-fast", "1.9.0"))
+        self.assertIn("build = false", reason("crc-fast", "1.9.0"))
+        self.assertIn("compiler-detection .c probe", reason("cc", "1.11.2"))  # the earlier ruling, unchanged
+        self.assertIn("out-of-bounds", reason("esaxx-rs", "0.1.10"))
+        self.assertIn("src/esaxx.cpp", reason("esaxx-rs", "0.1.10"))
+        self.assertIn("not an extension it reads", reason("esaxx-rs", "0.1.10"))  # the two .hxx headers are not what the scan sees
+        self.assertIn("extern", reason("esaxx-rs", "0.1.10"))  # what the `cc` feature gates
+        for v in ("0.17.0", "0.19.2", "0.20.2"):
+            self.assertIn("tests/oniguruma", reason("fancy-regex", v))
+            self.assertIn("build = false", reason("fancy-regex", v))
+        self.assertIn("dev scope", reason("fancy-regex", "0.20.2"))
+        self.assertIn("test/test_kmod/hello_mod/hello.c", reason("nix", "0.32.0"))
+        self.assertIn("kmod", reason("nix", "0.32.0"))
+        self.assertIn("links", reason("rayon-core", "1.13.0"))
+        self.assertIn("rerun-if-changed", reason("rayon-core", "1.13.0"))
 
     def test_nr_03_no_committed_native_allow_is_unpinned_or_a_pattern(self) -> None:
         for r in self.policy.native_allow:
             self.assertTrue(r.versions, f"{r.name} is allowed at any version")
             self.assertFalse(any(c in r.name for c in "*?["), f"{r.name} is a pattern")
             self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+(\+[0-9A-Za-z.\-]+)?", v) for v in r.versions), r.name)
+
+    def test_nr_04_the_match_is_exact_for_every_ruled_version_and_name(self) -> None:
+        # Exact version: a neighbour, a prefix, a suffix, a pre-release, build metadata, a truncation or padding is not covered.
+        for name, versions in self.PINNED.items():
+            for v in versions:
+                self.assertIsNotNone(deps_check._native_match(self.policy.native_allow, name, v), (name, v))
+                major, minor, patch = v.split(".")
+                variants = {
+                    f"{major}.{minor}.{int(patch) + 1}",  # patch + 1
+                    f"{v}0", f"{v}-rc1", f"{v}+x", f"1{v}", f"{v} ", f" {v}", f"{v}.0",  # a prefix match, a pre-release, build metadata, a suffix match, padding
+                    f"{major}.{minor}", major, "", f"{major}.{minor}.", v[:-1],  # a truncation (a prefix of the ruled version)
+                    f"{int(major) + 1}.{minor}.{patch}", f"{major}.{int(minor) + 1}.{patch}",
+                } - set(versions)
+                for bad in sorted(variants):
+                    self.assertIsNone(deps_check._native_match(self.policy.native_allow, name, bad), (name, bad))
+            # Exact name: a different case, an underscore for a hyphen, a prefix, a suffix and padding are different crates.
+            v = versions[0]
+            names = {name.upper(), name.title(), name.replace("-", "_"), name + "x", "x" + name, name + "-sys", name[:-1], f" {name}", f"{name} "}
+            for bad in sorted(names - {name}):
+                self.assertIsNone(deps_check._native_match(self.policy.native_allow, bad, v), (bad, v))
+
+    def test_nr_05_the_forbids_the_review_required_are_committed(self) -> None:
+        (esaxx,) = self.rules("esaxx-rs")
+        self.assertEqual(esaxx.forbid_build_dependencies, ["cc"])
+        # default turns cpp on, cpp turns the optional cc dependency on, and the implicit `cc` feature gates the crate's extern "C" block.
+        self.assertEqual(sorted(esaxx.forbid_features), ["cc", "cpp", "default"])
+        (nix,) = self.rules("nix")
+        self.assertEqual(nix.forbid_features, ["kmod"])
+        self.assertEqual(sorted(nix.forbid_build_dependencies), ["bindgen", "cc", "cmake"])
+        for name in ("fancy-regex", "rayon-core"):
+            self.assertTrue(self.rules(name), name)
+            for r in self.rules(name):
+                self.assertEqual(r.forbid_build_dependencies, ["cc"], (name, r.versions))
+                self.assertEqual(r.forbid_features, [], name)
+        # The older rulings carry no forbids: the batch must not have added any to them by accident.
+        for name in ("blake3", "cc"):
+            for r in self.rules(name):
+                self.assertEqual((r.forbid_build_dependencies, r.forbid_features), ([], []), (name, r.versions))
+
+    def test_nr_06_scope_where_the_review_gave_one(self) -> None:
+        f = self.policy.foundation
+        self.assertEqual(f[("fancy-regex", "0.20.2")].scopes, ["dev"])  # a test dependency of a line repo, nothing else
+        self.assertEqual(f[("fancy-regex", "0.17.0")].scopes, ["runtime"])
+        self.assertEqual(f[("fancy-regex", "0.19.2")].scopes, ["runtime"])
+        self.assertEqual(f[("cc", "1.11.2")].scopes, ["build"])
+        self.assertEqual(f[("constant_time_eq", "0.6.2")].scopes, ["runtime"])  # blake3 1.8.9's normal dependency: already listed
+        self.assertTrue(f[("constant_time_eq", "0.6.2")].build_script)
+
+    def test_nr_07_what_is_not_ruled_is_still_not_ruled(self) -> None:
+        for name in self.NOT_RULED:
+            self.assertFalse(self.rules(name), name)
+            self.assertFalse([r for r in self.policy.native_deny if r.name == name], name)
+        # cc is ruled at one version and no more: the other versions in the line's locks are held to 1.11.2, not ruled. 1.14.0 is on the
+        # Foundation list (so cargo-deny allows it) and deliberately has no ruling: a lock that carries it fails the checker.
+        self.assertEqual(sorted(v for r in self.rules("cc") for v in r.versions), ["1.11.2"])
+        self.assertIn(("cc", "1.14.0"), self.policy.foundation)
+        self.assertNotIn(("cc", "1.13.0"), self.policy.foundation)  # and 1.13.0 is not even listed
+        for v in ("1.9.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0"):
+            self.assertIsNone(deps_check._native_match(self.policy.native_allow, "cc", v), v)
+        # The oniguruma crates stay denied (a ruling for fancy-regex is not a ruling for them).
+        self.assertEqual(sorted(r.name for r in self.policy.native_deny if r.name.startswith("onig")), ["onig", "onig_sys"])
+
+    def test_nr_07b_the_source_scan_reads_cpp_and_not_hxx(self) -> None:
+        # The esaxx-rs reason says src/esaxx.cpp is what the scan sees and that its .hxx headers are not: pin that to the detect list.
+        self.assertIn(".cpp", self.policy.native_source_extensions)
+        self.assertNotIn(".hxx", self.policy.native_source_extensions)
+
+    def test_nr_08_a_native_ruling_does_not_change_the_generated_cargo_deny_file(self) -> None:
+        # Native rulings cannot be written in cargo-deny: the Foundation list is what the file allows, and it is unchanged.
+        proc = subprocess.run([sys.executable, str(CHECKER), "generate-deny", "--check"], capture_output=True, text=True, cwd=REPO_ROOT)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
+class NativeRulingFixture(Fixture):
+    """The synthetic repo again, with a stand-in for each crate of the 2026-12-24 batch and the COMMITTED text of its ruling."""
+
+    vendored = NATIVE_VENDORED
+
+    def __init__(self, base: Path):
+        committed = deps_check.load_policy(REPO_ROOT / "policy")
+        self.detect_build_dependencies = list(committed.native_detect_build_deps)
+        self.detect_source_extensions = list(committed.native_source_extensions)
+        super().__init__(base)
+        self.extra_args = ["--scan-native-sources"]
+        self.native_allow = [_render_allow(r) for r in committed.native_allow if r.name in NATIVE_RULED]
+        for name in NATIVE_RULED:
+            for v in NATIVE_RULED[name] + _native_refused(name):
+                src = committed.foundation.get((name, v))
+                # A refused version is listed on the Foundation list too, so that its ruling is the only thing it lacks. It gets the
+                # scope of the ruled version it is next to.
+                scopes = src.scopes if src is not None else committed.foundation[(name, NATIVE_RULED[name][0])].scopes
+                self.foundation.append(entry(name, v, scopes, build_script=bool(_native_spec(name).get("build_rs")), features=NATIVE_ALLOWED_FEATURES))
+        self.budget = 10
+        self.write_policy()
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class CommittedNativeRulingsOnTheChecker(unittest.TestCase):
+    """The committed rulings of 2026-12-24, run through the checker (strict, with the source scan) on stand-in crates at the real names
+    and versions. The control for each case is the pinned version, accepted; the case is the same crate one step away, refused."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-native-")
+        self.fx = NativeRulingFixture(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def use(self, name: str, version: str, *, spec: str | None = None, table: str | None = None) -> None:
+        """Make `name` the one ruled crate that the app depends on, at exactly `version`."""
+        for t in (self.fx.app_deps, self.fx.app_dev, self.fx.app_build):
+            for n in NATIVE_RULED:
+                t.pop(n, None)
+        if table is None:
+            table = {"cc": "build"}.get(name, "dev" if (name, version) == ("fancy-regex", "0.20.2") else "deps")
+        {"deps": self.fx.app_deps, "dev": self.fx.app_dev, "build": self.fx.app_build}[table][name] = spec or f'{{ version = "={version}", default-features = false }}'
+        self.fx.write_app()
+        self.fx.lock()
+
+    def accepted(self, name: str, version: str, **kw) -> None:
+        self.use(name, version, **kw)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_OK, f"{name}@{version}: {out}")
+        self.assertEqual(findings, [], f"{name}@{version}: {out}")
+        # The control proves something only if the crate is native here: with the rulings taken away, the same lock is refused.
+        rulings, self.fx.native_allow = self.fx.native_allow, []
+        self.fx.write_policy()
+        try:
+            rc, findings, out = self.fx.check("strict")
+            self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, f"{name}@{version} is not seen as native, so the control proves nothing\n{out}")
+            self.assertTrue(any(f["code"] == "native-unruled" and f"{name}@{version}" in f["crate"] for f in findings), out)
+        finally:
+            self.fx.native_allow = rulings
+            self.fx.write_policy()
+
+    def refused(self, name: str, version: str, code: str, **kw) -> list[dict]:
+        self.use(name, version, **kw)
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, f"{name}@{version}: expected a strict failure\n{out}")
+        self.assertTrue(any(f["code"] == code and f"{name}@{version}" in f["crate"] + f["message"] for f in findings), f"{name}@{version}: {code}\n{out}")
+        return findings
+
+    def test_ne_01_each_ruled_version_is_accepted(self) -> None:
+        for name, versions in NATIVE_RULED.items():
+            for v in versions:
+                self.accepted(name, v)
+
+    def test_ne_02_a_version_next_to_a_ruled_one_is_refused(self) -> None:
+        # patch + 1, a pre-release, a prefix (a digit appended) or the next minor, and the versions other locks carry.
+        for name in NATIVE_RULED:
+            for v in _native_refused(name):
+                self.refused(name, v, "native-unruled")
+
+    def test_ne_03_esaxx_rs_may_not_build_its_cpp_code(self) -> None:
+        self.accepted("esaxx-rs", "0.1.10")  # default features off: the safe Rust path
+        # Default features turn `cpp` on, and `cpp` brings cc in as a build dependency: all of it refused, though the Foundation list
+        # allows these features here.
+        findings = self.refused("esaxx-rs", "0.1.10", "native-forbidden-feature", spec='"=0.1.10"')
+        self.assertTrue(any(f["code"] == "native-forbidden-build-dep" and "esaxx-rs@0.1.10" in f["crate"] for f in findings), findings)
+        feat = next(f for f in findings if f["code"] == "native-forbidden-feature")
+        self.assertIn("cpp", feat["message"])
+        self.assertIn("default", feat["message"])
+        self.assertIn("cc", feat["message"].replace("build-dependency", ""))
+        # `cpp` alone, with default features off: the same.
+        findings = self.refused("esaxx-rs", "0.1.10", "native-forbidden-feature", spec='{ version = "=0.1.10", default-features = false, features = ["cpp"] }')
+        self.assertIn("native-forbidden-build-dep", codes(findings))
+        # The `cc` feature alone (it gates the crate's extern "C" block): refused as a feature, and as the cc build dependency it brings in.
+        findings = self.refused("esaxx-rs", "0.1.10", "native-forbidden-feature", spec='{ version = "=0.1.10", default-features = false, features = ["cc"] }')
+        message = next(f for f in findings if f["code"] == "native-forbidden-feature")["message"]
+        self.assertRegex(message, r"feature\(s\) cc \(DEP-2")  # exactly the cc feature, not cpp or default
+        self.assertIn("native-forbidden-build-dep", codes(findings))
+
+    def test_ne_04_nix_may_not_load_kernel_modules(self) -> None:
+        self.accepted("nix", "0.32.0", spec='{ version = "=0.32.0", default-features = false, features = ["fs"] }')  # as the zip crate uses it
+        findings = self.refused("nix", "0.32.0", "native-forbidden-feature", spec='{ version = "=0.32.0", default-features = false, features = ["fs", "kmod"] }')
+        self.assertIn("kmod", next(f for f in findings if f["code"] == "native-forbidden-feature")["message"])
+        self.assertNotIn("native-forbidden-build-dep", codes(findings))
+
+    def test_ne_05_no_ruled_pure_rust_crate_may_gain_a_cc_build_dependency(self) -> None:
+        for name in ("nix", "rayon-core", "fancy-regex"):
+            for v in NATIVE_RULED[name]:
+                spec = f'{{ version = "={v}", default-features = false, features = ["probe-cc"] }}'
+                findings = self.refused(name, v, "native-forbidden-build-dep", spec=spec)
+                self.assertNotIn("native-forbidden-feature", codes(findings), (name, v))
+
+    def test_ne_06_scope_holds(self) -> None:
+        # fancy-regex 0.20.2 is a test dependency: refused at runtime, refused as a build dependency, accepted in dev scope.
+        self.accepted("fancy-regex", "0.20.2")
+        self.refused("fancy-regex", "0.20.2", "scope-unlisted", table="deps")
+        self.refused("fancy-regex", "0.20.2", "scope-unlisted", table="build")
+        # cc is a build-time tool: refused where it would be linked into a runtime artifact.
+        self.accepted("cc", "1.11.2")
+        self.refused("cc", "1.11.2", "scope-unlisted", table="deps")
+
+    def test_ne_07_cc_1_14_0_is_listed_but_not_ruled(self) -> None:
+        # On the Foundation list, so cargo-deny allows it; no native ruling, so the checker refuses a lock that carries it. 1.11.2 passes.
+        self.accepted("cc", "1.11.2")
+        self.refused("cc", "1.14.0", "native-unruled")
 
 
 class CommittedSkipEntries(unittest.TestCase):

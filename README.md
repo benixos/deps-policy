@@ -87,10 +87,27 @@ has lost the ban on that one version, and an entry that has expired stays allowe
 is not allowed anywhere and reports `native-unruled`, not `native-denied`, because its `[[deny]]` entry was replaced by the
 version-pinned `[[allow]]`.
 
-Native rulings (`native.toml`) cannot be expressed in cargo-deny at all, so they are checker-only. For `blake3` and `crc-fast`, the
-Foundation list is what the generated file allows: `blake3` 1.8.7 and 1.8.9 and `crc-fast` 1.9.0 are all allowed there, although
-`native.toml` rules only `blake3` 1.8.7 and `crc-fast` 1.9.0. A repository that locks `blake3` 1.8.9 passes cargo-deny and fails the
-checker (`native-unruled`) until that version is ruled.
+Native rulings (`native.toml`) cannot be expressed in cargo-deny at all, so they are checker-only: adding or changing one does not
+change `deny/deny.toml`. The Foundation list is what the generated file allows, so a version that is listed there but has no native
+ruling passes cargo-deny and fails the checker (`native-unruled`) until it is ruled. A ruling is for exact versions, each ruled version
+is listed, and a neighbouring version (the next patch, a pre-release, a longer version that starts with the ruled one) is not covered.
+
+Native rulings by crate (exact versions only; each forbid applies in every artifact and scope). Ruled by DJ on 2026-12-24 unless the
+last column says otherwise:
+
+| Crate | Ruled versions | Forbidden | Why it is native | Ruled |
+|---|---|---|---|---|
+| `blake3` | 1.8.7, 1.8.9 | none | build script compiles the upstream C and assembly with `cc` | 2026-12-24 |
+| `cc` | 1.11.2 only | none | its two compiler-detection probe files (one `.c`, one `.cpp`), read by the source scan | earlier (0.2 row 28) |
+| `crc-fast` | 1.9.0 | none | ships the header of its exported C API (`build = false`) | 2026-12-24 |
+| `esaxx-rs` | 0.1.10 | features `cc`, `cpp` and `default`; a build dependency on `cc` | ships `src/esaxx.cpp` (the scan reads `.cpp`, not the `.hxx` headers); it is compiled only under `cpp`, which is forbidden | 2026-12-24 |
+| `fancy-regex` | 0.17.0, 0.19.2; 0.20.2 (dev scope only, by its Foundation entry) | a build dependency on `cc` | two C files in `tests/oniguruma/` that its tests read as text | 2026-12-24 |
+| `nix` | 0.32.0 | feature `kmod`; build dependencies `cc`, `cmake`, `bindgen` | a kernel-module test fixture, `hello.c` | 2026-12-24 |
+| `rayon-core` | 1.13.0 | a build dependency on `cc` | `links = "rayon-core"` on a four-line build script, used only as a one-copy guard | 2026-12-24 |
+
+`cc` 1.14.0 is on the Foundation list (so `deny/deny.toml` allows it) and `cc` 1.13.0 is not, and neither is ruled: a lock that carries
+either fails the checker (`native-unruled`, and `unlisted` for 1.13.0). The consumer locks were unified to the one ruled version, 1.11.2, with
+a lock-only update, instead of ruling more versions.
 
 ## Proving the gate
 
