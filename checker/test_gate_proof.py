@@ -3636,5 +3636,88 @@ class CommittedSkipEntries(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)))
 
 
+class CommittedFoundationAdmissions(unittest.TestCase):
+    """The Foundation admissions of 2026-12-24 (the maintainers' dependency-approval decision of that date): exactly these entries, each
+    keyed by name, exact version and the checksum crates.io publishes, each a `baseline v0` entry that names the lock it comes from.
+    Rows are (name, version, checksum[, build_script])."""
+
+    ADMITTED = {
+        "STORAGE_KIT": (
+            ("aws-credential-types", "1.4.0", "60b269bb580b71471e58925320df40a5d1ab49d2f07ba4dd48ba003c0843de1e"),
+            ("aws-runtime", "1.12.0", "730a879a9973a41ab3800ac7a163740dd8be0d67b4406e063b33b166a3a2d203"),
+            ("aws-sdk-s3", "1.144.0", "30dc8bf6baaf7d46336a0ca2c69f223d9b90d7a801fb3e28f7ea17b00dc6b1de"),
+            ("aws-sigv4", "1.7.2", "61efaa25dde309361451c100d785fc8c5b432db28438f445f4ebc895c879ea1d"),
+            ("aws-smithy-checksums", "0.65.3", "5e018c483bf38740fba130de94d255f0160a495351bd650c0ae6f1b6b294dbaa"),
+            ("aws-smithy-eventstream", "0.61.7", "aa6296bd2250ea1896fed7c5a2807a241d2c8880d2ed616c184af90c0618d25c"),
+            ("aws-smithy-http", "0.64.4", "eb4d561afc9a2adcbf92fdfe5c823f0acc9aa5f7e0c70deeb4dd1fa65588cfc9"),
+            ("aws-smithy-json", "0.63.1", "3385d469edbe8b60cc72002784652b5efca39178192aa9cc4b44c9875c6bdc18"),
+            ("aws-smithy-observability", "0.3.2", "554e7b7e1181c8d8042ffde98dd316ca6a49a53abdd5c3e6b14ae528fecfa90f"),
+            ("aws-smithy-runtime", "1.17.2", "b33b3f1538b755fbba5df590e4c5ac1e06b8217cb50bc7d8e887a0ff3464c864"),
+            ("aws-smithy-runtime-api", "1.23.1", "224f2e3029773af6118a427bb8a560a7ffce7f8aa6cf20f839f79b899a193bcb"),
+            ("aws-smithy-schema", "0.2.1", "e8f395d93304280b64b7632fea798d177e74897fe7f063416ce627cd6fa24829"),
+            ("aws-smithy-schema", "1.4.0", "eeacc8b7928a6348cfc65e3897cc9e292722a8527292dc48370f5d64982a3bde"),
+            ("aws-smithy-types", "1.10.1", "e52212b541faf7ffe306b121fa33c34e4f5043cb61ce9e185d0af5a7c7bf3505"),
+            ("aws-smithy-xml", "0.62.1", "0b932c8d6dc127fc980eecd78f8694ae9b9551b69a93a7def2a199c1c0033daf"),
+            ("aws-types", "1.8.0", "2dfcdb13a8067e5df12559411770b3bda63b202525cd265bdcf5d13ede2ce0a4", True),
+            ("md-5", "0.11.0", "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"),
+            ("lru", "0.18.5", "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"),
+        ),
+    }
+    SCOPES = {"STORAGE_KIT": ["runtime"]}
+    COUNTS = {"STORAGE_KIT": 18}
+
+    # Named in the review and NOT admitted here: each needs its own look (the wasmtime closure, a release-candidate stubs crate).
+    NOT_ADMITTED = {
+        "bollard-stubs": "1.57.0-rc.29.10.0", "wasmtime": "51.0.2", "wasmtime-internal-fiber": "51.0.2", "wit-component": "0.263.0",
+        "cranelift-codegen": "0.138.2", "slashbuilder-fabric-kit": "0.1.1",
+    }
+
+    def setUp(self) -> None:
+        self.policy = deps_check.load_policy(REPO_ROOT / "policy")
+
+    def _rows(self):
+        for group, rows in self.ADMITTED.items():
+            for row in rows:
+                yield group, row
+
+    def test_fa_01_each_admitted_entry_is_on_the_list_with_its_published_checksum(self) -> None:
+        for group, row in self._rows():
+            name, version, checksum = row[:3]
+            entry = self.policy.foundation.get((name, version))
+            self.assertIsNotNone(entry, f"{name} {version} is not on the Foundation list")
+            self.assertEqual(entry.checksum, checksum, f"{name} {version}")
+            self.assertEqual(entry.scopes, self.SCOPES[group], f"{name} {version}")
+            self.assertEqual(entry.build_script, len(row) == 4, f"{name} {version}")
+
+    def test_fa_02_each_group_is_exactly_its_reviewed_size_and_nothing_repeats(self) -> None:
+        keys = [row[:2] for _, row in self._rows()]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual({group: len(rows) for group, rows in self.ADMITTED.items()}, self.COUNTS)
+
+    def test_fa_03_every_entry_is_a_baseline_v0_entry_naming_its_source_and_owned_by_security_engineer(self) -> None:
+        for _, row in self._rows():
+            entry = self.policy.foundation[row[:2]]
+            self.assertTrue(entry.reason.startswith("baseline v0 ("), entry.reason)
+            self.assertGreater(len(entry.reason), 30, entry.reason)
+            self.assertEqual(entry.owner, "security-engineer")
+            self.assertTrue(re.fullmatch(r"[0-9a-f]{64}", entry.checksum), entry.name)
+
+    def test_fa_04_the_dropped_lru_stays_dropped_and_the_held_back_crates_are_not_admitted(self) -> None:
+        self.assertNotIn(("lru", "0.16.4"), self.policy.foundation)  # RUSTSEC-2026-0253: the bump to 0.18.5 is the fix
+        for name, version in self.NOT_ADMITTED.items():
+            self.assertNotIn((name, version), self.policy.foundation, f"{name} {version} needs its own review")
+
+    def test_fa_05_the_generated_cargo_deny_file_allows_each_admitted_version(self) -> None:
+        deny = (REPO_ROOT / "deny" / "deny.toml").read_text()
+        for _, row in self._rows():
+            self.assertIn(f'{{ crate = "{row[0]}@{row[1]}", reason = "T1 Foundation" }}', deny)
+
+    def test_fa_06_arc_swap_is_listed_for_runtime_as_well_as_dev_and_nothing_else_about_it_moved(self) -> None:
+        entry = self.policy.foundation[("arc-swap", "1.9.5")]
+        self.assertEqual(entry.scopes, ["dev", "runtime"])
+        self.assertEqual(entry.checksum, "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5")
+        self.assertFalse(entry.build_script)
+
+
 if __name__ == "__main__":
     unittest.main()
