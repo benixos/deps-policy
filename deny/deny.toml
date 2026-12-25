@@ -412,7 +412,6 @@ allow = [
     { crate = "parking_lot_core@0.9.12", reason = "T1 Foundation" },
     { crate = "paste@1.0.15", reason = "T1 Foundation" },
     { crate = "pastey@0.2.3", reason = "T1 Foundation" },
-    { crate = "pastey@0.2.4", reason = "T1 Foundation" },
     { crate = "pem@3.0.6", reason = "T1 Foundation" },
     { crate = "percent-encoding@2.3.2", reason = "T1 Foundation" },
     { crate = "petgraph@0.7.1", reason = "T1 Foundation" },

@@ -156,7 +156,7 @@ name = "antlr4rust"
 version = "0.6.0"
 checksum = "003352ee03bab0eea34057cc541fa4362734220ca381343c7e9c35050c1fc942"
 scopes = ["runtime"]
-reason = "baseline v0 (a private line repo, the `cel` 0.16.1 engine migration; default-features = false, features regex and ext_encoders, so no chrono family)"
+reason = "baseline v0 (a private line repo, the cel 0.16.1 engine migration, default-features = false). A community fork of antlr/antlr4's Rust runtime, published by one maintainer (alexsnaps, who also co-maintains cel), not the official ANTLR project; already listed at 0.3.0-rc2"
 owner = "security-engineer"
 
 [[crate]]
@@ -3086,14 +3086,6 @@ version = "0.2.3"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 scopes = ["proc-macro"]
 reason = "baseline v0 (inference-kit)"
-owner = "security-engineer"
-
-[[crate]]
-name = "pastey"
-version = "0.2.4"
-checksum = "7a28d003a040eac4d70a6c40185593e79451f27a6e870dcdfb90b53fa7b2083b"
-scopes = ["proc-macro"]
-reason = "baseline v0 (a private line repo, the `cel` 0.16.1 engine migration; default-features = false, features regex and ext_encoders, so no chrono family)"
 owner = "security-engineer"
 
 [[crate]]

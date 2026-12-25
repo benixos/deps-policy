@@ -4348,19 +4348,16 @@ class CommittedFoundationAdmissions(unittest.TestCase):
             ("bit-vec", "0.10.2", "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"),
             ("cel", "0.16.1", "0d7008e7aec1c7ea461e0c670b9d2aaf8fc8049ab10de26647a2065c7c9c5446"),
         ),
-        "CEL_PROC_MACRO": (
-            ("pastey", "0.2.4", "7a28d003a040eac4d70a6c40185593e79451f27a6e870dcdfb90b53fa7b2083b"),
-        ),
     }
     SCOPES = {
-        "STORAGE_KIT": ["runtime"], "UNICODE": ["runtime"], "SPEC_KIT": ["dev"], "CEL_RUNTIME": ["runtime"], "CEL_PROC_MACRO": ["proc-macro"],
+        "STORAGE_KIT": ["runtime"], "UNICODE": ["runtime"], "SPEC_KIT": ["dev"], "CEL_RUNTIME": ["runtime"],
     }
-    COUNTS = {"STORAGE_KIT": 18, "UNICODE": 3, "SPEC_KIT": 2, "CEL_RUNTIME": 4, "CEL_PROC_MACRO": 1}
+    COUNTS = {"STORAGE_KIT": 18, "UNICODE": 3, "SPEC_KIT": 2, "CEL_RUNTIME": 4}
 
     # Held back on purpose, each guarded by NAME (any version), not by one version, so a wrong version cannot slip in:
     #  - the wasmtime closure and bollard-stubs need their own review. HELD_BACK_FAMILIES matches those names; HELD_BACK_PRESENT is what was
     #    already on the list before this change (bollard and bollard-stubs from the baseline seed), which stays and nothing is added to.
-    #  - the `cel` family is admitted at the versions the consumer's migration locked (CEL_RUNTIME and CEL_PROC_MACRO above), and nothing else of it:
+    #  - the `cel` family is admitted at the versions the consumer's migration locked (CEL_RUNTIME above; its `pastey` is 0.2.3, already listed, and 0.2.4 stays out), and nothing else of it:
     #    chrono-tz (RUSTSEC-2026-0555, unmaintained, no fix: being listed IS the allow, so it is not listed before a ruling is written into its
     #    reason) and the crates that only the optional `chrono` feature of cel brings (phf, phf_shared, siphasher) stay out.
     HELD_BACK_FAMILIES = re.compile(
@@ -4372,7 +4369,7 @@ class CommittedFoundationAdmissions(unittest.TestCase):
     }
     DEFERRED_CEL = {
         "cel": {"0.16.1"}, "chrono-tz": set(), "phf": set(), "phf_shared": set(), "siphasher": set(),
-        "antlr4rust": {"0.3.0-rc2", "0.6.0"}, "bit-set": {"0.8.0", "0.11.1"}, "bit-vec": {"0.8.0", "0.10.2"}, "pastey": {"0.2.3", "0.2.4"},
+        "antlr4rust": {"0.3.0-rc2", "0.6.0"}, "bit-set": {"0.8.0", "0.11.1"}, "bit-vec": {"0.8.0", "0.10.2"}, "pastey": {"0.2.3"},
     }
 
     def setUp(self) -> None:
