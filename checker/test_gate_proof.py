@@ -3588,5 +3588,53 @@ class CommittedNativeRulings(unittest.TestCase):
             self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+(\+[0-9A-Za-z.\-]+)?", v) for v in r.versions), r.name)
 
 
+class CommittedSkipEntries(unittest.TestCase):
+    """The dated skips of 2026-12-24 for the message-kit and errand-kit roots: transitive duplicates only, each with a real reason
+    and a date inside the registry's habit (2027-03-31, or 2027-06-30 for syn and getrandom under R25)."""
+
+    D = __import__("datetime").date
+    MESSAGE_KIT = {("syn", "2.0.119"): D(2027, 6, 30)}
+    ERRAND_KIT = {
+        ("syn", "2.0.119"): D(2027, 6, 30),
+        ("getrandom", "0.3.4"): D(2027, 6, 30),
+        ("indexmap", "1.9.3"): D(2027, 3, 31),
+        ("hashbrown", "0.12.3"): D(2027, 3, 31),
+    }
+
+    def setUp(self) -> None:
+        self.policy = deps_check.load_policy(REPO_ROOT / "policy")
+
+    def _for(self, root: str) -> dict[tuple[str, str], "object"]:
+        return {(s.name, s.version): s.expires for s in self.policy.skips if s.root == root}
+
+    def test_sk_01_each_root_carries_exactly_its_reviewed_entries(self) -> None:
+        self.assertEqual(self._for("message-kit"), self.MESSAGE_KIT)
+        self.assertEqual(self._for("errand-kit"), self.ERRAND_KIT)
+
+    def test_sk_02_every_committed_skip_names_a_public_root_a_pinned_version_and_a_real_reason(self) -> None:
+        public = set(self.policy.roots)
+        for s in self.policy.skips:
+            self.assertIn(s.root, public, s)
+            self.assertFalse(s.overlay, s)
+            self.assertTrue(re.fullmatch(r"\d+\.\d+\.\d+", s.version), s)  # one exact version, never a range
+            self.assertNotIn("TODO", s.reason.upper(), s)
+            if s.root in ("message-kit", "errand-kit"):
+                self.assertGreater(len(s.reason), 60, s)  # it says which crate pulls the old version in
+
+    def test_sk_03_the_dates_follow_the_registry_habit(self) -> None:
+        # R25 exempts syn and getrandom until 2027-06-30; every other public skip ends on 2027-03-31 and nothing runs past 2027-06-30.
+        for s in self.policy.skips:
+            self.assertLessEqual(s.expires, self.D(2027, 6, 30), s)
+            if s.name in ("syn", "getrandom"):
+                self.assertEqual(s.expires, self.D(2027, 6, 30), s)
+                self.assertTrue(s.reason.startswith("R25: "), s)
+            else:
+                self.assertEqual(s.expires, self.D(2027, 3, 31), s)
+
+    def test_sk_04_no_entry_is_repeated(self) -> None:
+        keys = [(s.root, s.name, s.version) for s in self.policy.skips]
+        self.assertEqual(len(keys), len(set(keys)))
+
+
 if __name__ == "__main__":
     unittest.main()

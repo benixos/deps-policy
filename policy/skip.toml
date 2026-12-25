@@ -94,3 +94,42 @@ name = "cpufeatures"
 version = "0.2.17"
 reason = "RustCrypto 0.10 family (see digest)"
 expires = 2027-03-31
+
+# slash-builder/message-kit 4e53062 (transitive duplicate: syn 2 beside 3, one entry)
+
+[[skip]]
+root = "message-kit"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges (prost-derive 0.13, thiserror-impl 1.0 and tracing-attributes are still on syn 2; async-trait and tokio-macros are on 3)"
+expires = 2027-06-30
+
+# slash-builder/errand-kit 98cc6f1 (four transitive duplicates; the fifth finding there is a native ruling, not a skip)
+
+[[skip]]
+root = "errand-kit"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges (schemars_derive 0.8, strum_macros and tracing-attributes are still on syn 2; clap_derive, serde_derive and thiserror-impl 2 are on 3)"
+expires = 2027-06-30
+
+[[skip]]
+root = "errand-kit"
+name = "getrandom"
+version = "0.3.4"
+reason = "R25: getrandom exempt until upstream converges (transitive via ahash 0.8 under jsonschema 0.61, beside 0.4.3 via tempfile)"
+expires = 2027-06-30
+
+[[skip]]
+root = "errand-kit"
+name = "indexmap"
+version = "1.9.3"
+reason = "transitive via schemars 0.8.22 (the JSON Schema generator), beside 2.14.2 for everything else; gone once schemars moves past 0.8"
+expires = 2027-03-31
+
+[[skip]]
+root = "errand-kit"
+name = "hashbrown"
+version = "0.12.3"
+reason = "transitive via indexmap 1.9.3 under schemars 0.8.22 (see indexmap), beside 0.17.1 under indexmap 2"
+expires = 2027-03-31
