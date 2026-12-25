@@ -677,8 +677,8 @@ new = "if s.expires < today:"
 [[mutant]]
 id = "DEP-4/skip-too-long-boundary"
 rule = "DEP-4"
-old = "if s.expires > today + _dt.timedelta(days=OVERLAY_SKIP_MAX_DAYS):"
-new = "if s.expires >= today + _dt.timedelta(days=OVERLAY_SKIP_MAX_DAYS):"
+old = "if s.expires > today + _dt.timedelta(days=max_days):"
+new = "if s.expires >= today + _dt.timedelta(days=max_days):"
 
 [[mutant]]
 id = "DEP-4/skip-window-91-days"
@@ -695,7 +695,7 @@ new = "OVERLAY_SKIP_MAX_DAYS = 89"
 [[mutant]]
 id = "DEP-4/skip-window-public-skips-too"
 rule = "DEP-4"
-old = "if s.overlay and s.root == root.id:"
+old = "if (s.overlay or s.allow_direct_duplicate) and s.root == root.id:"
 new = "if s.root == root.id:"
 
 [[mutant]]
@@ -757,6 +757,218 @@ id = "DEP-4/overlay-skips-not-merged"
 rule = "DEP-4"
 old = "skips.extend(new_skips)"
 new = "pass"
+
+# DJ-1: narrow direct-duplicate escape (all four guardrails + schema + overlay refusal)
+
+[[mutant]]
+id = "DEP-4/direct-skip-not-escaped-always"
+rule = "DEP-4"
+old = "if _direct_duplicate_escaped(name, infos, skips, today):\n                continue"
+new = "if False:\n                continue"
+
+[[mutant]]
+id = "DEP-4/direct-skip-always-escaped"
+rule = "DEP-4"
+old = "if _direct_duplicate_escaped(name, infos, skips, today):\n                continue"
+new = "if True:\n                continue"
+
+[[mutant]]
+id = "DEP-4/direct-skip-multiple-direct-accepted"
+rule = "DEP-4"
+old = "if len(direct_infos) != 1:\n        return False"
+new = "if len(direct_infos) < 1:\n        return False"
+
+[[mutant]]
+id = "DEP-4/direct-skip-semver-ge-not-gt"
+rule = "DEP-4"
+old = "if old_key is None or not (direct_key > old_key):"
+new = "if old_key is None or not (direct_key >= old_key):"
+
+[[mutant]]
+id = "DEP-4/direct-skip-semver-inverted"
+rule = "DEP-4"
+old = "if old_key is None or not (direct_key > old_key):"
+new = "if old_key is None or not (direct_key < old_key):"
+
+[[mutant]]
+id = "DEP-4/direct-skip-semver-string-compare"
+rule = "DEP-4"
+old = "if old_key is None or not (direct_key > old_key):"
+new = "if not (direct_info.version > old.version):"
+
+[[mutant]]
+id = "DEP-4/direct-skip-semver-prerelease-above-release"
+rule = "DEP-4"
+old = "return (major, minor, patch, 1, ())"
+new = "return (major, minor, patch, 0, ())"
+
+[[mutant]]
+id = "DEP-4/direct-skip-semver-numeric-pre-lex"
+rule = "DEP-4"
+old = "ids = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split(\".\"))"
+new = "ids = tuple((1, p) for p in pre.split(\".\"))"
+
+[[mutant]]
+id = "DEP-4/direct-skip-malformed-direct-version-accepted"
+rule = "DEP-4"
+old = "direct_key = _semver_key(direct_info.version)\n    if direct_key is None:\n        return False"
+new = "direct_key = _semver_key(direct_info.version) or (999999, 0, 0, 1, ())"
+
+[[mutant]]
+id = "DEP-4/direct-skip-malformed-old-version-accepted"
+rule = "DEP-4"
+old = "if old_key is None or not (direct_key > old_key):"
+new = "if old_key is not None and not (direct_key > old_key):"
+
+[[mutant]]
+id = "DEP-4/direct-skip-unreached-registry-accepted"
+rule = "DEP-4"
+old = "if not old.reached_from_registry or old.reached_from_non_registry:"
+new = "if old.reached_from_non_registry:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-non-registry-parent-accepted"
+rule = "DEP-4"
+old = "if not old.reached_from_registry or old.reached_from_non_registry:"
+new = "if not old.reached_from_registry:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-first-party-parent-ignored"
+rule = "DEP-4"
+old = "if n.parent is None or n.parent.is_path or n.parent.source is not None or n.parent.name in policy.first_party_crates:"
+new = "if n.parent is None or n.parent.is_path or n.parent.source is not None:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-flag-ignored"
+rule = "DEP-4"
+old = "if s is None or s.overlay or not s.allow_direct_duplicate:"
+new = "if s is None or s.overlay:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-overlay-accepted"
+rule = "DEP-4"
+old = "if s is None or s.overlay or not s.allow_direct_duplicate:"
+new = "if s is None or not s.allow_direct_duplicate:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-upstream-blocker-unchecked"
+rule = "DEP-4"
+old = "if not s.upstream_blocker.strip():\n            return False"
+new = "if False:\n            return False"
+
+[[mutant]]
+id = "DEP-4/direct-skip-upstream-blocker-whitespace-accepted"
+rule = "DEP-4"
+old = "upstream_blocker = _opt_str(s, \"upstream_blocker\", where).strip()"
+new = "upstream_blocker = _opt_str(s, \"upstream_blocker\", where)"
+
+[[mutant]]
+id = "DEP-4/direct-skip-window-91-days"
+rule = "DEP-4"
+old = "DIRECT_SKIP_MAX_DAYS = 90"
+new = "DIRECT_SKIP_MAX_DAYS = 91"
+
+[[mutant]]
+id = "DEP-4/direct-skip-window-89-days"
+rule = "DEP-4"
+old = "DIRECT_SKIP_MAX_DAYS = 90"
+new = "DIRECT_SKIP_MAX_DAYS = 89"
+
+[[mutant]]
+id = "DEP-4/direct-skip-expiry-gt-boundary"
+rule = "DEP-4"
+old = "if s.expires < today or s.expires > max_expires:"
+new = "if s.expires < today or s.expires >= max_expires:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-expiry-lt-boundary"
+rule = "DEP-4"
+old = "if s.expires < today or s.expires > max_expires:"
+new = "if s.expires <= today or s.expires > max_expires:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-expired-still-clears"
+rule = "DEP-4"
+old = "if s.expires < today or s.expires > max_expires:"
+new = "if s.expires > max_expires:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-over-90-still-clears"
+rule = "DEP-4"
+old = "if s.expires < today or s.expires > max_expires:"
+new = "if s.expires < today:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-window-dropped"
+rule = "DEP-4"
+old = "if (s.overlay or s.allow_direct_duplicate) and s.root == root.id:"
+new = "if s.overlay and s.root == root.id:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-unchecked-in-checker"
+rule = "DEP-4"
+old = "if _is_direct_skip_denied(name):\n        return False"
+new = "if False:\n        return False"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-prefix-dropped"
+rule = "DEP-4"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\",)"
+new = "DIRECT_SKIP_DENY_PREFIXES = ()"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-underscore-not-folded"
+rule = "DEP-4"
+old = "norm = name.lower().replace(\"_\", \"-\")"
+new = "norm = name.lower()"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-case-sensitive"
+rule = "DEP-4"
+old = "norm = name.lower().replace(\"_\", \"-\")"
+new = "norm = name.replace(\"_\", \"-\")"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-sha2"
+rule = "DEP-4"
+old = "        \"sha2\",\n        \"x25519-dalek\","
+new = "        \"x25519-dalek\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-getrandom"
+rule = "DEP-4"
+old = "        \"getrandom\",\n        \"hmac\","
+new = "        \"hmac\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-ring"
+rule = "DEP-4"
+old = "        \"ring\",\n        \"rustls\","
+new = "        \"rustls\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-ed25519"
+rule = "DEP-4"
+old = "        \"ed25519-dalek\",\n        \"getrandom\","
+new = "        \"getrandom\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-blake3"
+rule = "DEP-4"
+old = "        \"blake3\",\n        \"chacha20poly1305\","
+new = "        \"chacha20poly1305\","
+
+[[mutant]]
+id = "OVERLAY/overlay-direct-skip-upstream-blocker-allowed"
+rule = "OVERLAY"
+old = "if \"allow_direct_duplicate\" in sk or \"upstream_blocker\" in sk:"
+new = "if \"allow_direct_duplicate\" in sk:"
+
+[[mutant]]
+id = "OVERLAY/overlay-direct-skip-flag-allowed"
+rule = "OVERLAY"
+old = "if \"allow_direct_duplicate\" in sk or \"upstream_blocker\" in sk:"
+new = "if \"upstream_blocker\" in sk:"
 
 [[mutant]]
 id = "DEP-5/lock-source-none-skipped-not"
@@ -2910,8 +3122,8 @@ new = "_only(r, {\"id\", \"repo\", \"manifest\", \"lock\", \"targets\", \"first_
 [[mutant]]
 id = "POLICY/skip-entry-key"
 rule = "POLICY"
-old = "_only(s, {\"name\", \"version\", \"root\", \"reason\", \"expires\"}, where)"
-new = "_only(s, {\"name\", \"version\", \"root\", \"reason\", \"expires\", \"x\"}, where)"
+old = "_only(s, {\"name\", \"version\", \"root\", \"reason\", \"expires\", \"allow_direct_duplicate\", \"upstream_blocker\"}, where)"
+new = "_only(s, {\"name\", \"version\", \"root\", \"reason\", \"expires\", \"allow_direct_duplicate\", \"upstream_blocker\", \"x\"}, where)"
 
 [[mutant]]
 id = "POLICY/artifact-entry-key"

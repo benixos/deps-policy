@@ -33,7 +33,7 @@ functions = []
 
 [[rule]]
 id = "DEP-4"
-title = "versions: semver duplicates, the dated skip list, patch skew, direct crates"
+title = "versions: semver duplicates, the dated skip list, patch skew, direct crates and the narrow direct-duplicate escape"
 required = true
 codes = ["patch-skew", "duplicate-direct", "duplicate-version", "skip-expired", "skip-unused", "skip-too-long"]
 functions = []

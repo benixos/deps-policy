@@ -100,6 +100,31 @@ _TARGET_MAX_LEN = 64
 # An overlay skip may name a date at most this many days after the check date (UTC today): it is the one relaxation a
 # repository can grant itself, so it must be re-dated and re-reviewed.
 OVERLAY_SKIP_MAX_DAYS = 90
+# DJ-1 narrow direct-duplicate escape (public policy/skip.toml only): shares the same 90-day expiry cap (UTC today).
+DIRECT_SKIP_MAX_DAYS = 90
+# DJ-1: crypto and RNG families may never use the direct-duplicate escape. Matched against the canonical crates.io
+# spelling (lowercase, '_' folded to '-'): exact names below, plus the `rand-*` prefix (covering rand_core, rand_chacha,
+# rand_os, rand_pcg, etc.).
+DIRECT_SKIP_DENYLIST = frozenset(
+    {
+        "aead",
+        "aes-gcm",
+        "argon2",
+        "blake3",
+        "chacha20poly1305",
+        "curve25519-dalek",
+        "ed25519-dalek",
+        "getrandom",
+        "hmac",
+        "hpke",
+        "rand",
+        "ring",
+        "rustls",
+        "sha2",
+        "x25519-dalek",
+    }
+)
+DIRECT_SKIP_DENY_PREFIXES = ("rand-",)
 
 # first_party.toml: the studio's own published crates. Each is named exactly (no prefix, no glob) and must be owned on
 # crates.io by this team; `check-first-party --online` is the one place that verifies it.
@@ -314,6 +339,8 @@ class SkipEntry:
     reason: str
     expires: _dt.date
     overlay: bool = False  # from a private repository's own deps/skip.toml (see _merge_overlay)
+    allow_direct_duplicate: bool = False  # DJ-1 narrow direct-duplicate escape (public policy/skip.toml only)
+    upstream_blocker: str = ""  # required non-empty when allow_direct_duplicate is true
 
 
 @dataclass
@@ -427,17 +454,34 @@ def _parse_artifact(a: dict, where: str) -> Artifact:
     return art
 
 
+def _is_direct_skip_denied(name: str) -> bool:
+    norm = name.lower().replace("_", "-")
+    return norm in DIRECT_SKIP_DENYLIST or norm.startswith(DIRECT_SKIP_DENY_PREFIXES)
+
+
 def _parse_skip(s: dict, where: str) -> SkipEntry:
-    _only(s, {"name", "version", "root", "reason", "expires"}, where)
+    _only(s, {"name", "version", "root", "reason", "expires", "allow_direct_duplicate", "upstream_blocker"}, where)
     reason = _req(s, "reason", str, where).strip()
     if not reason:
         raise PolicyError(f"{where}: reason must not be empty")
+    name = _req(s, "name", str, where)
+    allow_direct = _bool(s, "allow_direct_duplicate", where)
+    upstream_blocker = _opt_str(s, "upstream_blocker", where).strip()
+    if allow_direct:
+        if not upstream_blocker:
+            raise PolicyError(f"{where}: allow_direct_duplicate = true requires a non-empty 'upstream_blocker'")
+        if _is_direct_skip_denied(name):
+            raise PolicyError(
+                f"{where}: {name!r} is on the crypto/RNG denylist and may never use allow_direct_duplicate (DEP-4)"
+            )
     return SkipEntry(
-        name=_req(s, "name", str, where),
+        name=name,
         version=_req(s, "version", str, where),
         root=_req(s, "root", str, where),
         reason=reason,
         expires=_date(_req(s, "expires", (str, _dt.date), where), where),
+        allow_direct_duplicate=allow_direct,
+        upstream_blocker=upstream_blocker,
     )
 
 
@@ -799,6 +843,10 @@ def _merge_overlay(
         _only(skip_doc, {"schema", "skip"}, f"{where} skip.toml")
         for i, sk in enumerate(_tables(skip_doc, "skip", f"{where} skip.toml")):
             w = f"{where} skip.toml skip[{i}]"
+            if "allow_direct_duplicate" in sk or "upstream_blocker" in sk:
+                raise PolicyError(
+                    f"{w}: direct-duplicate skips are allowed only in the public registry skip.toml, never in an overlay (DEP-4)"
+                )
             entry_ = _parse_skip(sk, w)
             if entry_.root in public_roots:
                 raise PolicyError(f"{w}: root {entry_.root!r} is a public-registry root; an overlay cannot add a skip to it")
@@ -1169,6 +1217,26 @@ def _manifest_build_deps(manifest: dict) -> set[str]:
 # --------------------------------------------------------------------------- semver
 
 
+_SEMVER_RE = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+
+
+def _semver_key(version: str) -> tuple | None:
+    """SemVer 2.0.0 precedence key (build metadata ignored). Returns None on malformed versions (fail closed)."""
+    m = _SEMVER_RE.fullmatch(version)
+    if m is None:
+        return None
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre = m.group(4)
+    if pre is None:
+        return (major, minor, patch, 1, ())
+    ids = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split("."))
+    return (major, minor, patch, 0, ids)
+
+
 def compat_class(version: str) -> str:
     core = version.split("+", 1)[0]
     parts = core.split("-", 1)[0].split(".")
@@ -1323,6 +1391,10 @@ class CrateInfo:
     tier: str = ""
     # A listed first-party crate that resolved from crates.io with a lock checksum (see published_first_party).
     first_party: bool = False
+    # Reachability across all absorbed edges (used by the DJ-1 direct-duplicate escape): an older version may be
+    # escaped only when reached solely through third-party crates.io crates, never a path or first-party crate.
+    reached_from_registry: bool = False
+    reached_from_non_registry: bool = False
 
 
 @dataclass
@@ -1745,6 +1817,14 @@ def analyse_root(
             info.proc_macro = info.proc_macro or n.proc_macro
             if n.parent is not None and n.parent.is_path:
                 info.direct = True
+            if n.parent is None or n.parent.is_path or n.parent.source is not None or n.parent.name in policy.first_party_crates:
+                info.reached_from_non_registry = True
+            else:
+                p_lp = _pick_lock(lock_index.get(_key(n.parent), []))
+                if p_lp is not None and p_lp.source in CRATES_IO_SOURCES:
+                    info.reached_from_registry = True
+                else:
+                    info.reached_from_non_registry = True
             if n.parent is not None and n.edge == "build" and not n.parent.is_path:
                 crates.setdefault(_key(n.parent), CrateInfo(n.parent.name, n.parent.version, None, None)).build_dep_names.add(n.name)
             if artifact is not None:
@@ -1839,23 +1919,25 @@ def analyse_root(
     for name, _ver in crates:
         versions_of[name] = versions_of.get(name, 0) + 1
     for s in policy.skips:
-        if s.overlay and s.root == root.id:
+        if (s.overlay or s.allow_direct_duplicate) and s.root == root.id:
+            max_days = DIRECT_SKIP_MAX_DAYS if s.allow_direct_duplicate else OVERLAY_SKIP_MAX_DAYS
+            label = "overlay skip.toml" if s.overlay else "skip.toml"
             # A skip only means something for a crate that occurs here at a second version.
             if (s.name, s.version) not in crates or versions_of.get(s.name, 0) < 2:
                 findings.append(
                     Finding(
                         "skip-unused",
                         root.id,
-                        f"overlay skip.toml {s.name}@{s.version}: the crate does not occur under this root at two versions; remove it (DEP-4)",
+                        f"{label} {s.name}@{s.version}: the crate does not occur under this root at two versions; remove it (DEP-4)",
                         f"{s.name}@{s.version}",
                     )
                 )
-            if s.expires > today + _dt.timedelta(days=OVERLAY_SKIP_MAX_DAYS):
+            if s.expires > today + _dt.timedelta(days=max_days):
                 findings.append(
                     Finding(
                         "skip-too-long",
                         root.id,
-                        f"overlay skip.toml {s.name}@{s.version} expires {s.expires.isoformat()}, more than {OVERLAY_SKIP_MAX_DAYS} days after {today.isoformat()}; re-date it (DEP-4)",
+                        f"{label} {s.name}@{s.version} expires {s.expires.isoformat()}, more than {max_days} days after {today.isoformat()}; re-date it (DEP-4)",
                         f"{s.name}@{s.version}",
                     )
                 )
@@ -2019,6 +2101,40 @@ def _check_crate(policy: Policy, root: Root, info: CrateInfo, findings: list[Fin
     info.tier = "T3" if info.native_reasons else ("T1" if entry is not None else "T2")
 
 
+def _direct_duplicate_escaped(
+    name: str,
+    infos: list[CrateInfo],
+    skips: dict[tuple[str, str], SkipEntry],
+    today: _dt.date,
+) -> bool:
+    """DJ-1 narrow direct-duplicate escape: returns True only when all four guardrails hold."""
+    if _is_direct_skip_denied(name):
+        return False
+    direct_infos = [i for i in infos if i.direct]
+    if len(direct_infos) != 1:
+        return False
+    direct_info = direct_infos[0]
+    direct_key = _semver_key(direct_info.version)
+    if direct_key is None:
+        return False
+    others = [i for i in infos if i is not direct_info]
+    max_expires = today + _dt.timedelta(days=DIRECT_SKIP_MAX_DAYS)
+    for old in others:
+        old_key = _semver_key(old.version)
+        if old_key is None or not (direct_key > old_key):
+            return False
+        if not old.reached_from_registry or old.reached_from_non_registry:
+            return False
+        s = skips.get((old.name, old.version))
+        if s is None or s.overlay or not s.allow_direct_duplicate:
+            return False
+        if not s.upstream_blocker.strip():
+            return False
+        if s.expires < today or s.expires > max_expires:
+            return False
+    return True
+
+
 def _check_duplicates(policy: Policy, root: Root, crates: dict, findings: list[Finding], today: _dt.date) -> None:
     by_name: dict[str, list[CrateInfo]] = {}
     for info in crates.values():
@@ -2039,7 +2155,10 @@ def _check_duplicates(policy: Policy, root: Root, crates: dict, findings: list[F
             continue
         direct = sorted(i.version for i in infos if i.direct)
         if direct:
-            # DEP-4: a direct crate has exactly one semver-incompatible version per shipping lock; no skip can hide it.
+            # DEP-4: a direct crate has exactly one semver-incompatible version per shipping lock,
+            # except under the narrow DJ-1 direct-duplicate escape when all four guardrails hold.
+            if _direct_duplicate_escaped(name, infos, skips, today):
+                continue
             findings.append(
                 Finding(
                     "duplicate-direct",

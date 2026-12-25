@@ -68,7 +68,10 @@ VENDORED = {
     ("alpha", "1.0.0"): {"deps": {"gamma": "1"}},
     ("gamma", "1.0.0"): {},
     ("gamma", "2.0.0"): {},
+    ("gamma", "3.0.0"): {},
     ("delta", "1.0.0"): {"deps": {"gamma": "2"}},
+    ("epsilon", "1.0.0"): {"deps": {"gamma": "3"}},
+    ("fpgamma", "1.0.0"): {"deps": {"gamma": "1"}},
     ("beta", "1.0.0"): {},
     ("omega", "1.0.0"): {},
     ("macro-a", "1.0.0"): {"proc_macro": True},
@@ -379,10 +382,214 @@ class GateProof(unittest.TestCase):
         self.fx.write_policy()
         rc, findings, out = self.fx.check("strict")
         self.assertEqual(rc, deps_check.EXIT_OK, out)
-        # ... but a direct crate can never be skipped.
+        # ... but a direct crate can never be skipped by an ordinary skip entry.
         self.add_dep("gamma", '"2"')
         self.fx.lock()
         self.assertFailsClosed("duplicate-direct", "gamma")
+
+    def test_03b_direct_duplicate_escape_passes_only_when_all_four_guardrails_hold(self) -> None:
+        import datetime as dt
+
+        today = dt.date.fromisoformat(TODAY)
+        self.add_dep("gamma", '"2"')  # app -> gamma 2 (direct); alpha -> gamma 1 (transitive registry-only)
+        self.fx.budget = 4
+        self.fx.write_policy()
+        self.fx.lock()
+        self.assertFailsClosed("duplicate-direct", "gamma")
+
+        def direct_skip(expires: str, *, allow: bool | None = True, blocker: str | None = "alpha 1.0.0") -> str:
+            lines = [
+                "[[skip]]",
+                'root = "fixture"',
+                'name = "gamma"',
+                'version = "1.0.0"',
+                'reason = "DJ-1 fixture"',
+                f"expires = {expires}",
+            ]
+            if allow is not None:
+                lines.append(f"allow_direct_duplicate = {'true' if allow else 'false'}")
+            if blocker is not None:
+                lines.append(f'upstream_blocker = "{blocker}"')
+            return "\n".join(lines)
+
+        # allow_direct_duplicate missing or false still fails closed with duplicate-direct.
+        for label, allow in (("missing", None), ("false", False)):
+            with self.subTest(label):
+                self.fx.skips = [direct_skip(NEAR, allow=allow)]
+                self.fx.write_policy()
+                self.assertFailsClosed("duplicate-direct", "gamma")
+
+        # Happy path: all 4 guardrails hold (within 90 days, including exact 0-day and 90-day boundaries).
+        for label, exp in (
+            ("near", NEAR),
+            ("today", today.isoformat()),
+            ("90 days", (today + dt.timedelta(days=90)).isoformat()),
+        ):
+            with self.subTest(label):
+                self.fx.skips = [direct_skip(exp)]
+                self.fx.write_policy()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual((rc, findings), (deps_check.EXIT_OK, []), out)
+
+        # Over 90 days fails closed with both skip-too-long and duplicate-direct.
+        for label, exp in (
+            ("91 days", (today + dt.timedelta(days=91)).isoformat()),
+            ("future", FUTURE),
+        ):
+            with self.subTest(label):
+                self.fx.skips = [direct_skip(exp)]
+                self.fx.write_policy()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertEqual(codes(findings), {"skip-too-long", "duplicate-direct"}, out)
+
+        # Expired entry fails closed with both skip-expired and duplicate-direct.
+        for label, exp in (
+            ("yesterday", (today - dt.timedelta(days=1)).isoformat()),
+            ("past", PAST),
+        ):
+            with self.subTest(label):
+                self.fx.skips = [direct_skip(exp)]
+                self.fx.write_policy()
+                rc, findings, out = self.fx.check("strict")
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertEqual(codes(findings), {"skip-expired", "duplicate-direct"}, out)
+
+        # Unused allow_direct_duplicate entry (once duplicate disappears) fails closed with skip-unused.
+        self.fx.app_deps.pop("alpha")
+        self.fx.write_app()
+        self.fx.skips = [direct_skip(NEAR)]
+        self.fx.write_policy()
+        self.fx.lock()
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"skip-unused"}, out)
+
+    def test_03c_direct_duplicate_escape_refuses_when_direct_is_not_highest_version(self) -> None:
+        # Case A (2 versions): direct gamma 1, transitive delta -> gamma 2. Direct is lower -> refused.
+        self.fx.app_deps.pop("alpha")
+        self.fx.app_deps["gamma"] = '"1"'
+        self.fx.app_deps["delta"] = '"1"'
+        self.fx.write_app()
+        self.fx.budget = 4
+        self.fx.skips = [
+            f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "2.0.0"\nreason = "try skip newer"\n'
+            f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "delta 1.0.0"'
+        ]
+        self.fx.write_policy()
+        self.fx.lock()
+        self.assertFailsClosed("duplicate-direct", "gamma")
+
+        # Case B (3 versions): direct gamma 2, transitive alpha -> gamma 1 AND epsilon -> gamma 3.
+        # Direct is strictly above 1.0.0, but NOT the highest version in the lock (3.0.0 > 2.0.0) -> refused.
+        self.fx.foundation.extend([
+            entry("gamma", "3.0.0", ["runtime"], features=[]),
+            entry("epsilon", "1.0.0", ["runtime"], features=[]),
+        ])
+        self.fx.app_deps.pop("delta")
+        self.fx.app_deps["alpha"] = '"1"'
+        self.fx.app_deps["gamma"] = '"2"'
+        self.fx.app_deps["epsilon"] = '"1"'
+        self.fx.write_app()
+        self.fx.budget = 6
+        self.fx.skips = [
+            f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "older"\n'
+            f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "alpha 1.0.0"',
+            f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "3.0.0"\nreason = "newer"\n'
+            f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "epsilon 1.0.0"',
+        ]
+        self.fx.write_policy()
+        self.fx.lock()
+        self.assertFailsClosed("duplicate-direct", "gamma")
+
+    def test_03d_direct_duplicate_escape_refuses_path_or_first_party_reach_of_older_version(self) -> None:
+        # Start from the passing DJ-1 state: app -> gamma 2 (direct), alpha -> gamma 1 (registry-only).
+        self.add_dep("gamma", '"2"')
+        self.fx.budget = 4
+        self.fx.skips = [
+            f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "DJ-1 fixture"\n'
+            f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "alpha 1.0.0"'
+        ]
+        self.fx.write_policy()
+        self.fx.lock()
+        self.assertEqual(self.fx.check("strict")[0], deps_check.EXIT_OK)
+
+        # Case A: a published first-party crate (first_party.toml) also depends on gamma 1 -> refused.
+        self.fx.published = ["fpgamma"]
+        self.fx.app_dev["fpgamma"] = '"1"'
+        self.fx.write_app()
+        self.fx.write_policy()
+        self.fx.lock()
+        self.assertFailsClosed("duplicate-direct", "gamma")
+
+        # Case B: remove first-party crate, add a workspace path member that depends on gamma 1 -> refused.
+        self.fx.published = []
+        self.fx.app_dev.pop("fpgamma")
+        self.fx.write_app()
+        write(
+            self.fx.repo / "Cargo.toml",
+            """
+            [workspace]
+            resolver = "2"
+            members = ["crates/app", "crates/helper"]
+            """,
+        )
+        write(
+            self.fx.repo / "crates" / "helper" / "Cargo.toml",
+            '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ngamma = "1"\n',
+        )
+        write(self.fx.repo / "crates" / "helper" / "src" / "lib.rs", "// helper\n")
+        self.fx.first_party = [("app", "crates/app"), ("helper", "crates/helper")]
+        self.fx.write_policy()
+        self.fx.lock()
+        self.assertFailsClosed("duplicate-direct", "gamma")
+
+    def test_03e_direct_duplicate_escape_schema_and_crypto_denylist_are_policy_errors(self) -> None:
+        def expect_policy_error(skip_toml: str, needle: str) -> None:
+            self.fx.skips = [skip_toml]
+            self.fx.write_policy()
+            proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture")
+            self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+            self.assertIn(needle, proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+
+        # Missing or whitespace-only upstream_blocker is a policy error.
+        expect_policy_error(
+            f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "r"\n'
+            f'expires = {NEAR}\nallow_direct_duplicate = true',
+            "upstream_blocker",
+        )
+        expect_policy_error(
+            f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "r"\n'
+            f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "   "',
+            "upstream_blocker",
+        )
+        # Non-boolean allow_direct_duplicate is never coerced.
+        expect_policy_error(
+            f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "r"\n'
+            f'expires = {NEAR}\nallow_direct_duplicate = "true"\nupstream_blocker = "alpha 1.0.0"',
+            "must be a boolean",
+        )
+        # Every crypto and RNG family crate is refused at policy load time.
+        denied = (
+            "sha2", "rand", "rand_core", "rand_chacha", "rand_os", "rand_pcg", "rand-core",
+            "getrandom", "chacha20poly1305", "curve25519-dalek", "curve25519_dalek",
+            "ed25519-dalek", "hpke", "ring", "rustls", "x25519-dalek",
+            "aes-gcm", "aes_gcm", "aead", "blake3", "argon2", "hmac", "SHA2", "Ring",
+        )
+        for name in denied:
+            with self.subTest(name):
+                expect_policy_error(
+                    f'[[skip]]\nroot = "fixture"\nname = "{name}"\nversion = "0.1.0"\nreason = "r"\n'
+                    f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "up 1.0"',
+                    "crypto/RNG denylist",
+                )
+        # A normal transitive skip (without allow_direct_duplicate = true) on getrandom still loads cleanly.
+        self.fx.skips = [
+            f'[[skip]]\nroot = "fixture"\nname = "getrandom"\nversion = "0.2.17"\nreason = "transitive"\nexpires = {FUTURE}'
+        ]
+        self.fx.write_policy()
+        deps_check.load_policy(self.fx.policy)
 
     # 4
     def test_04_expired_exception_or_skip_fails(self) -> None:
@@ -1864,6 +2071,20 @@ class OverlayProof(unittest.TestCase):
         rc, findings, out = self.fx.check("strict")
         self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
         self.assertIn("duplicate-direct", codes(findings), out)
+
+    def test_ov_32b_an_overlay_skip_cannot_use_direct_duplicate_escape(self) -> None:
+        skip = self.fx.deps / "skip.toml"
+        cases = {
+            "allow_direct_duplicate true with blocker": (
+                self.SKIP_GAMMA + 'allow_direct_duplicate = true\nupstream_blocker = "alpha 1.0.0"\n'
+            ),
+            "allow_direct_duplicate false": self.SKIP_GAMMA + "allow_direct_duplicate = false\n",
+            "upstream_blocker alone": self.SKIP_GAMMA + 'upstream_blocker = "alpha 1.0.0"\n',
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                write(skip, text)
+                self.assertPolicyError(self.run_check(), "never in an overlay")
 
     def test_ov_33_an_overlay_skip_is_refused_for_a_public_or_foreign_root_and_when_malformed(self) -> None:
         skip = self.fx.deps / "skip.toml"
@@ -6316,6 +6537,178 @@ class VersionRules(unittest.TestCase):
         deps_check._check_duplicates(policy, root, self.infos("1.0.0", "2.0.0"), out, TODAY_DATE)
         self.assertEqual([f.code for f in out], ["duplicate-version"])
         self.assertIn("['1.0.0', '2.0.0']", out[0].message)
+
+    def test_sw_163_semver_key_precedence_and_fail_closed(self) -> None:
+        sk = deps_check._semver_key
+        ordered = [
+            "0.2.0", "0.10.0", "1.0.0-2", "1.0.0-10", "1.0.0-alpha", "1.0.0-alpha.1",
+            "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11",
+            "1.0.0-rc.1", "1.0.0", "2.0.0-rc.1", "2.0.0", "10.0.0",
+        ]
+        keys = [sk(v) for v in ordered]
+        self.assertTrue(all(k is not None for k in keys), keys)
+        for a, b, ka, kb in zip(ordered, ordered[1:], keys, keys[1:]):
+            self.assertLess(ka, kb, f"expected {a} < {b}")
+        # Build metadata is ignored for precedence.
+        self.assertEqual(sk("1.0.0+a"), sk("1.0.0+b"))
+        self.assertEqual(sk("1.0.0+a"), sk("1.0.0"))
+        # Malformed versions fail closed (None).
+        for bad in ("", "1.0", "01.0.0", "1.0.0-", "1.0.0+a\n", "abc", "1.0.0-a..b", "1.0.0 "):
+            self.assertIsNone(sk(bad), bad)
+
+    def test_sw_164_direct_duplicate_escape_all_four_guardrails(self) -> None:
+        import datetime as dt
+
+        def make_infos(
+            name: str,
+            *versions: str,
+            direct: tuple[str, ...] = (),
+            reg: tuple[str, ...] = (),
+            non_reg: tuple[str, ...] = (),
+        ) -> dict:
+            out = {}
+            for v in versions:
+                ci = deps_check.CrateInfo(name, v, None, None, direct=v in direct)
+                ci.reached_from_registry = v in reg
+                ci.reached_from_non_registry = v in non_reg
+                out[(name, v)] = ci
+            return out
+
+        def run(
+            infos: dict,
+            entries: list[deps_check.SkipEntry],
+            today: dt.date = TODAY_DATE,
+        ) -> list[str]:
+            policy = _bare_policy()
+            policy.skips = entries
+            root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
+            out: list = []
+            deps_check._check_duplicates(policy, root, infos, out, today)
+            return [f.code for f in out]
+
+        def dskip(
+            name: str,
+            ver: str,
+            *,
+            expires: dt.date = TODAY_DATE + dt.timedelta(days=30),
+            allow: bool = True,
+            blocker: str = "upstream 0.1.0",
+            overlay: bool = False,
+        ) -> deps_check.SkipEntry:
+            return deps_check.SkipEntry(
+                name=name, version=ver, root="r", reason="DJ-1", expires=expires,
+                overlay=overlay, allow_direct_duplicate=allow, upstream_blocker=blocker,
+            )
+
+        # Happy path: all four guardrails hold.
+        good_infos = make_infos("thiserror", "1.0.69", "2.0.21", direct=("2.0.21",), reg=("1.0.69",))
+        self.assertEqual(run(good_infos, [dskip("thiserror", "1.0.69")]), [])
+
+        # Guardrail 1: SemVer numeric ordering (10.0.0 > 2.0.0, 0.10.0 > 0.2.0, prerelease < release).
+        self.assertEqual(
+            run(make_infos("g", "2.0.0", "10.0.0", direct=("10.0.0",), reg=("2.0.0",)), [dskip("g", "2.0.0")]),
+            [],
+        )
+        self.assertEqual(
+            run(make_infos("g", "0.2.0", "0.10.0", direct=("0.10.0",), reg=("0.2.0",)), [dskip("g", "0.2.0")]),
+            [],
+        )
+        self.assertEqual(
+            run(make_infos("g", "2.0.0", "10.0.0", direct=("2.0.0",), reg=("10.0.0",)), [dskip("g", "10.0.0")]),
+            ["duplicate-direct"],
+        )
+        # Strictly greater (build-metadata equal version in a 3-version lock must still refuse).
+        self.assertEqual(
+            run(
+                make_infos("g", "1.0.0", "2.0.0", "2.0.0+b", direct=("2.0.0",), reg=("1.0.0", "2.0.0+b")),
+                [dskip("g", "1.0.0"), dskip("g", "2.0.0+b")],
+            ),
+            ["patch-skew", "duplicate-direct"],
+        )
+        # Multiple direct versions -> refused (regardless of order in the crate map).
+        for order in (("1.0.0", "2.0.0"), ("2.0.0", "1.0.0")):
+            self.assertEqual(
+                run(
+                    make_infos("g", *order, direct=("1.0.0", "2.0.0"), reg=("1.0.0",)),
+                    [dskip("g", "1.0.0")],
+                ),
+                ["duplicate-direct"],
+            )
+        # Direct is not highest in a 3-version lock -> refused; when highest, every older version needs a valid skip.
+        self.assertEqual(
+            run(
+                make_infos("g", "1.0.0", "2.0.0", "3.0.0", direct=("2.0.0",), reg=("1.0.0", "3.0.0")),
+                [dskip("g", "1.0.0"), dskip("g", "3.0.0")],
+            ),
+            ["duplicate-direct"],
+        )
+        self.assertEqual(
+            run(
+                make_infos("g", "1.0.0", "2.0.0", "3.0.0", direct=("3.0.0",), reg=("1.0.0", "2.0.0")),
+                [dskip("g", "1.0.0")],
+            ),
+            ["duplicate-direct"],
+        )
+        self.assertEqual(
+            run(
+                make_infos("g", "1.0.0", "2.0.0", "3.0.0", direct=("3.0.0",), reg=("1.0.0", "2.0.0")),
+                [dskip("g", "1.0.0"), dskip("g", "2.0.0")],
+            ),
+            [],
+        )
+        # Malformed SemVer on direct or older version -> fail closed.
+        self.assertEqual(
+            run(make_infos("g", "1.0.0", "bad", direct=("bad",), reg=("1.0.0",)), [dskip("g", "1.0.0")]),
+            ["duplicate-direct"],
+        )
+        self.assertEqual(
+            run(make_infos("g", "bad", "2.0.0", direct=("2.0.0",), reg=("bad",)), [dskip("g", "bad")]),
+            ["duplicate-direct"],
+        )
+
+        # Guardrail 2: older version must be reached through registry crates and NEVER non-registry/first-party.
+        self.assertEqual(
+            run(make_infos("g", "1.0.0", "2.0.0", direct=("2.0.0",), reg=()), [dskip("g", "1.0.0")]),
+            ["duplicate-direct"],
+        )
+        self.assertEqual(
+            run(
+                make_infos("g", "1.0.0", "2.0.0", direct=("2.0.0",), reg=("1.0.0",), non_reg=("1.0.0",)),
+                [dskip("g", "1.0.0")],
+            ),
+            ["duplicate-direct"],
+        )
+
+        # Guardrail 3: non-overlay, allow_direct_duplicate=True, non-empty upstream_blocker, expires in [today, today+90].
+        self.assertEqual(run(good_infos, [dskip("thiserror", "1.0.69", allow=False)]), ["duplicate-direct"])
+        self.assertEqual(run(good_infos, [dskip("thiserror", "1.0.69", overlay=True)]), ["duplicate-direct"])
+        self.assertEqual(run(good_infos, [dskip("thiserror", "1.0.69", blocker="")]), ["duplicate-direct"])
+        self.assertEqual(run(good_infos, [dskip("thiserror", "1.0.69", blocker="   ")]), ["duplicate-direct"])
+        self.assertEqual(run(good_infos, [dskip("thiserror", "1.0.69", expires=TODAY_DATE)]), [])
+        self.assertEqual(
+            run(good_infos, [dskip("thiserror", "1.0.69", expires=TODAY_DATE + dt.timedelta(days=90))]),
+            [],
+        )
+        self.assertEqual(
+            run(good_infos, [dskip("thiserror", "1.0.69", expires=TODAY_DATE + dt.timedelta(days=91))]),
+            ["duplicate-direct"],
+        )
+        self.assertEqual(
+            run(good_infos, [dskip("thiserror", "1.0.69", expires=TODAY_DATE - dt.timedelta(days=1))]),
+            ["duplicate-direct"],
+        )
+
+        # Guardrail 4: crypto and RNG families are refused in _check_duplicates even if a SkipEntry is constructed directly.
+        denied = (
+            "sha2", "rand", "rand_core", "rand_chacha", "rand_os", "rand_pcg", "rand-core",
+            "getrandom", "chacha20poly1305", "curve25519-dalek", "curve25519_dalek",
+            "ed25519-dalek", "hpke", "ring", "rustls", "x25519-dalek",
+            "aes-gcm", "aes_gcm", "aead", "blake3", "argon2", "hmac", "SHA2", "Ring",
+        )
+        for name in denied:
+            with self.subTest(name):
+                infos = make_infos(name, "0.1.0", "1.0.0", direct=("1.0.0",), reg=("0.1.0",))
+                self.assertEqual(run(infos, [dskip(name, "0.1.0")]), ["duplicate-direct"])
 
     def test_sw_167_unrelated_names_are_not_duplicates(self) -> None:
         infos = {("a", "1.0.0"): deps_check.CrateInfo("a", "1.0.0", None, None), ("b", "2.0.0"): deps_check.CrateInfo("b", "2.0.0", None, None)}
