@@ -3675,10 +3675,22 @@ class CommittedFoundationAdmissions(unittest.TestCase):
     SCOPES = {"STORAGE_KIT": ["runtime"], "UNICODE": ["runtime"], "SPEC_KIT": ["dev"]}
     COUNTS = {"STORAGE_KIT": 18, "UNICODE": 3, "SPEC_KIT": 2}
 
-    # Named in the review and NOT admitted here: each needs its own look (the wasmtime closure, a release-candidate stubs crate).
-    NOT_ADMITTED = {
-        "bollard-stubs": "1.57.0-rc.29.10.0", "wasmtime": "51.0.2", "wasmtime-internal-fiber": "51.0.2", "wit-component": "0.263.0",
-        "cranelift-codegen": "0.138.2", "slashbuilder-fabric-kit": "0.1.1",
+    # Held back on purpose, each guarded by NAME (any version), not by one version, so a wrong version cannot slip in:
+    #  - the wasmtime closure and bollard-stubs need their own review. HELD_BACK_FAMILIES matches those names; HELD_BACK_PRESENT is what was
+    #    already on the list before this change (bollard and bollard-stubs from the baseline seed), which stays and nothing is added to.
+    #  - the `cel` family is deferred to the consumer's migration PR (see the pull request): cel, chrono-tz (RUSTSEC-2026-0555, unmaintained,
+    #    no fix: being listed IS the allow, so it is not listed before a ruling is written into its reason) and the crates that only the
+    #    optional `chrono` feature of cel brings (phf, phf_shared, siphasher). antlr4rust, bit-set and bit-vec keep only their old versions.
+    HELD_BACK_FAMILIES = re.compile(
+        r"wasmtime.*|cranelift.*|pulley.*|wiggle.*|wit-.*|wast|wasm-encoder|wasmparser|wasm-metadata|wasm-compose|bollard.*|slashbuilder-fabric-kit"
+    )
+    HELD_BACK_PRESENT = {
+        ("bollard", "0.17.1"), ("bollard", "0.21.1"),
+        ("bollard-stubs", "1.45.0-rc.26.0.1"), ("bollard-stubs", "1.53.1-rc.29.3.1"),
+    }
+    DEFERRED_CEL = {
+        "cel": set(), "chrono-tz": set(), "phf": set(), "phf_shared": set(), "siphasher": set(),
+        "antlr4rust": {"0.3.0-rc2"}, "bit-set": {"0.8.0"}, "bit-vec": {"0.8.0"},
     }
 
     def setUp(self) -> None:
@@ -3711,10 +3723,23 @@ class CommittedFoundationAdmissions(unittest.TestCase):
             self.assertEqual(entry.owner, "security-engineer")
             self.assertTrue(re.fullmatch(r"[0-9a-f]{64}", entry.checksum), entry.name)
 
-    def test_fa_04_the_dropped_lru_stays_dropped_and_the_held_back_crates_are_not_admitted(self) -> None:
+    def test_fa_04_the_dropped_lru_stays_dropped_and_no_held_back_crate_is_admitted_at_any_version(self) -> None:
         self.assertNotIn(("lru", "0.16.4"), self.policy.foundation)  # RUSTSEC-2026-0253: the bump to 0.18.5 is the fix
-        for name, version in self.NOT_ADMITTED.items():
-            self.assertNotIn((name, version), self.policy.foundation, f"{name} {version} needs its own review")
+        held = {key for key in self.policy.foundation if self.HELD_BACK_FAMILIES.fullmatch(key[0])}
+        self.assertEqual(held, self.HELD_BACK_PRESENT, "an entry of a held-back family was added (or removed): it needs its own review")
+
+    def test_fa_07_the_cel_family_is_not_listed_ahead_of_its_consumer(self) -> None:
+        for name, allowed in self.DEFERRED_CEL.items():
+            versions = {v for (n, v) in self.policy.foundation if n == name}
+            self.assertEqual(versions, allowed, f"{name} is deferred: it comes with the migration that locks it")
+
+    def test_fa_08_the_held_back_matcher_catches_wrong_versions_and_siblings(self) -> None:
+        # The guard is by name: these would all slip past a check of exact (name, version) pairs.
+        for name in ("wasmtime", "wasmtime-internal-fiber", "cranelift-codegen", "cranelift-bforest", "pulley-interpreter", "wiggle", "wit-component",
+                     "wit-parser", "wast", "wasm-encoder", "wasmparser", "bollard", "bollard-stubs", "slashbuilder-fabric-kit"):
+            self.assertTrue(self.HELD_BACK_FAMILIES.fullmatch(name), name)
+        for name in ("wasm-bindgen", "tokio", "witty", "wastes", "cwasmtime"):
+            self.assertIsNone(self.HELD_BACK_FAMILIES.fullmatch(name), name)
 
     def test_fa_05_the_generated_cargo_deny_file_allows_each_admitted_version(self) -> None:
         deny = (REPO_ROOT / "deny" / "deny.toml").read_text()
