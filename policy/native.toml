@@ -53,6 +53,47 @@ name = "crc-fast"
 versions = ["1.9.0"]
 reason = "DJ, 2026-12-24: allow, version-pinned: crc-fast computes the CRC32, CRC32C and CRC64-NVME checksums that the AWS SDK for Rust (aws-smithy-checksums) adds to S3 requests. aws-smithy-checksums depends on it with its default features, which include `ffi`: the crate exports 26 `crc_fast_*` C functions, and cargo builds it as an rlib plus a C static and dynamic library. It is all Rust: no build script (`build = false`) and no C or assembly is compiled; the one C file it ships is libcrc_fast.h, the header of that exported API, which is all the source scan sees. It links no system library. The ruling is for the crate wherever it appears (every root), not for one root: storage-kit reaches it through its `s3` feature, which is on by default. Pinned to the version storage-kit locks."
 
+# 2026-12-24, the second batch (DJ ruled each: allow, version-pinned; independent security review of the same day). Every entry
+# below is for exact versions, never a range, and is for the crate wherever it appears. None of them changes deny/deny.toml:
+# the Foundation list already allows each version there, and native rulings cannot be written in cargo-deny.
+
+[[allow]]
+name = "blake3"
+versions = ["1.8.9"]
+reason = "DJ, 2026-12-24: allow, version-pinned: blake3 1.8.9, the second version of the studio hash that the line locks, under the same ruling as 1.8.7 above (it is the format, so it is not replaceable). Native for the same reason: its build script compiles the upstream C and assembly with cc, a non-optional build dependency; no system library is linked. The `pure` feature is not an answer: it keeps cc as a build dependency (the detection still fires) and gives up the aarch64 NEON and x86-64 AVX-512 code paths. What changed from 1.8.7, compared file by file in the two published crates: build.rs is byte-for-byte the same and the build dependencies are the same. The C and assembly differ in seven files, plus c/CMakeLists.txt (a version number only, and build.rs does not use it); blake3.h differs by its version string only. The other six files are the AVX2 and AVX-512 assembly (unix, windows gnu and windows msvc): 60 vector loads of the input block change from 32 or 64 bytes (ymm, zmm) to 16 bytes (xmm). The wide loads read past the 16 bytes wanted, and each one is followed by an insert that overwrites the upper lanes, so the result is the same: the change stops an over-read. In the unix AVX-512 assembly, blake3_xof_many_avx512 now returns early when the output block count is 0 (it fell into the one-block path and wrote 64 bytes), and platform.rs adds matching assert_ne!(N, 0) guards. These are memory-safety fixes with no new native surface. The normal dependency constant_time_eq moves from 0.4.2 to 0.6.2, and 0.6.2 is on the Foundation list (runtime scope, with a build script). Pinned to this version; a new version needs a new look."
+
+[[allow]]
+name = "esaxx-rs"
+versions = ["0.1.10"]
+forbid_build_dependencies = ["cc"]
+forbid_features = ["cc", "cpp", "default"]
+reason = "DJ, 2026-12-24: allow, version-pinned: esaxx-rs, the suffix-array code that the tokenizers crate uses (reached through candle). It is flagged only because src/esaxx.cpp ships in the tarball (the source scan reads .cpp; the two .hxx headers beside it are not an extension it reads). Its `cpp` feature compiles that C++ with cc, and the crate's own documentation says the C++ has out-of-bounds issues that its safe Rust version (the code that runs without `cpp`) seems to fix. So this ruling is for the safe Rust path only: the `cpp`, `cc` and `default` features (default turns cpp on, and cpp turns the optional cc dependency on; the `cc` feature is what gates the crate's extern \"C\" block) and a build dependency on cc are forbidden in every artifact and scope, and a root that enables tokenizers' esaxx_fast feature, or esaxx-rs with its default features, fails. With default features off, build.rs is an empty main and nothing native is built, and there is no cc edge in the resolved tree. The same shape as signal-hook below. Pinned to this version."
+
+[[allow]]
+name = "fancy-regex"
+versions = ["0.17.0", "0.19.2"]
+forbid_build_dependencies = ["cc"]
+reason = "DJ, 2026-12-24: allow, version-pinned: fancy-regex is a Rust regex engine (the tokenizers crate's pure Rust backend, in place of the oniguruma C library that native.toml denies). build = false, no links, no build dependencies. It is flagged only for tests/oniguruma/test_utf8.c and test_utf8_ignore.c, which ship in the tarball and which its tests read as text (include_str!) for Oniguruma compatibility cases; nothing compiles them. Ruled at the two versions that a line repo locks side by side (through tokenizers and candle-transformers); the duplicate is a matter for the skip list, not for this file. A build dependency on cc is forbidden. Pinned to these versions."
+
+[[allow]]
+name = "fancy-regex"
+versions = ["0.20.2"]
+forbid_build_dependencies = ["cc"]
+reason = "DJ, 2026-12-24: allow, version-pinned: fancy-regex 0.20.2, for dev scope only, as a test dependency of a line repo. Same crate and same finding as the 0.17.0 and 0.19.2 entry above: pure Rust, build = false, flagged only for the two tests/oniguruma/*.c files that are read as text. The scope is enforced by the Foundation list, which has this version for dev only, so a root that uses it at runtime or in a build fails with scope-unlisted. A build dependency on cc is forbidden. Pinned to this version."
+
+[[allow]]
+name = "nix"
+versions = ["0.32.0"]
+forbid_build_dependencies = ["cc", "cmake", "bindgen"]
+forbid_features = ["kmod"]
+reason = "DJ, 2026-12-24: allow, version-pinned: nix 0.32.0, the Rust bindings to Unix system calls, reached on macOS and the BSDs only (the zip crate, through candle, with just the `fs` feature); it is not in a Linux build. build.rs only sets cfg aliases (cfg_aliases); no C is compiled and there is no links key. It is flagged only because its package includes test/test_kmod/hello_mod/hello.c, a Linux kernel-module fixture. The `kmod` feature (kernel module loading) is forbidden in every artifact and scope, as is a build dependency on cc, cmake or bindgen. Pinned to this version."
+
+[[allow]]
+name = "rayon-core"
+versions = ["1.13.0"]
+forbid_build_dependencies = ["cc"]
+reason = "DJ, 2026-12-24: allow, version-pinned: rayon-core 1.13.0, the thread pool under rayon (reached through candle). It is detected only because it sets links = \"rayon-core\", and it does so for one reason: Cargo then refuses two copies of the crate in one build, so there is one global pool. Its build.rs is four lines that print rerun-if-changed and nothing else; there are no build dependencies and no native files, and nothing is linked. A build dependency on cc is forbidden. Pinned to this version."
+
 [[allow]]
 name = "signal-hook"
 versions = ["0.3.18"]
