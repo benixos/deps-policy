@@ -6350,6 +6350,7 @@ class TreeParseClosure(unittest.TestCase):
             "|a v1.0.0 ()x|",
             "|a v1.0.0 (proc-macro) junk|",
             "    |a v1.0.0|",  # indentation without a branch mark
+            "|a v1.0.0|\n    |b v1.0.0|\n",  # ... also under a line that is one level up: still no branch mark
             "|├── a v1.0.0|",  # a branch mark after the bar is part of the package text
             "a v1.0.0|",  # no features field
             "|a v1.0.0",  # no closing bar
