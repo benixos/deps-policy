@@ -195,6 +195,10 @@ class Fixture:
     detect_build_dependencies = ["cc", "cmake", "bindgen"]
     detect_source_extensions = [".c", ".S", ".a"]
     vendored = VENDORED  # the crates in the fixture's vendored registry; a subclass may add more
+    # TEST-ONLY seam for the DJ-1 direct-duplicate escape. None (the default) runs the checker exactly as the command line
+    # does, in a subprocess, with the one (root, crate) pair the checker hard-codes. A set runs main() in this process with
+    # that set handed to load_policy, because the command line has no way to widen the pair and must never get one.
+    allowed_direct_pairs: "frozenset[tuple[str, str]] | None" = None
 
     def __init__(self, base: Path):
         self.base = base
@@ -311,8 +315,26 @@ class Fixture:
 
     # -- run
     def run(self, *args: str) -> subprocess.CompletedProcess:
+        if self.allowed_direct_pairs is not None:
+            return self._run_in_process(*args)
         cmd = [sys.executable, str(CHECKER), "--policy-dir", str(self.policy), *args]
         return subprocess.run(cmd, cwd=self.base, env=self.env(), capture_output=True, text=True)
+
+    def _run_in_process(self, *args: str) -> subprocess.CompletedProcess:
+        real_load_policy = deps_check.load_policy
+        pairs = self.allowed_direct_pairs
+        argv = ["--policy-dir", str(self.policy), *args]
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.object(
+            deps_check, "load_policy", lambda *a, **k: real_load_policy(*a, allowed_direct_pairs=pairs, **k)
+        ), unittest.mock.patch.dict(os.environ, self.env(), clear=True), contextlib.chdir(self.base), contextlib.redirect_stdout(
+            out
+        ), contextlib.redirect_stderr(err):
+            try:
+                rc = deps_check.main(argv)
+            except SystemExit as exc:  # argparse
+                rc = exc.code if isinstance(exc.code, int) else 2
+        return subprocess.CompletedProcess(argv, rc, out.getvalue(), err.getvalue())
 
     def check(self, mode: str = "strict") -> tuple[int, list[dict], str]:
         proc = self.run(
@@ -391,6 +413,7 @@ class GateProof(unittest.TestCase):
     def test_03b_direct_duplicate_escape_passes_only_when_all_four_guardrails_hold(self) -> None:
         import datetime as dt
 
+        self.fx.allowed_direct_pairs = frozenset({("fixture", "gamma")})  # test-only seam; production allows inference-kit/thiserror only
         today = dt.date.fromisoformat(TODAY)
         self.add_dep("gamma", '"2"')  # app -> gamma 2 (direct); alpha -> gamma 1 (transitive registry-only)
         self.fx.budget = 4
@@ -416,7 +439,7 @@ class GateProof(unittest.TestCase):
         # allow_direct_duplicate missing or false still fails closed with duplicate-direct.
         for label, allow in (("missing", None), ("false", False)):
             with self.subTest(label):
-                self.fx.skips = [direct_skip(NEAR, allow=allow)]
+                self.fx.skips = [direct_skip(NEAR, allow=allow, blocker=None)]
                 self.fx.write_policy()
                 self.assertFailsClosed("duplicate-direct", "gamma")
 
@@ -467,6 +490,7 @@ class GateProof(unittest.TestCase):
         self.assertEqual(codes(findings), {"skip-unused"}, out)
 
     def test_03c_direct_duplicate_escape_refuses_when_direct_is_not_highest_version(self) -> None:
+        self.fx.allowed_direct_pairs = frozenset({("fixture", "gamma")})  # test-only seam
         # Case A (2 versions): direct gamma 1, transitive delta -> gamma 2. Direct is lower -> refused.
         self.fx.app_deps.pop("alpha")
         self.fx.app_deps["gamma"] = '"1"'
@@ -504,6 +528,7 @@ class GateProof(unittest.TestCase):
         self.assertFailsClosed("duplicate-direct", "gamma")
 
     def test_03d_direct_duplicate_escape_refuses_path_or_first_party_reach_of_older_version(self) -> None:
+        self.fx.allowed_direct_pairs = frozenset({("fixture", "gamma")})  # test-only seam
         # Start from the passing DJ-1 state: app -> gamma 2 (direct), alpha -> gamma 1 (registry-only).
         self.add_dep("gamma", '"2"')
         self.fx.budget = 4
@@ -561,6 +586,7 @@ class GateProof(unittest.TestCase):
         self.assertFailsClosed("duplicate-direct", "gamma")
 
     def test_03e_direct_duplicate_escape_schema_and_crypto_denylist_are_policy_errors(self) -> None:
+        # The seam names every pair these cases use, so the denylist and the schema checks are reached on their own.
         def expect_policy_error(skip_toml: str, needle: str) -> None:
             self.fx.skips = [skip_toml]
             self.fx.write_policy()
@@ -569,6 +595,7 @@ class GateProof(unittest.TestCase):
             self.assertIn(needle, proc.stderr)
             self.assertNotIn("Traceback", proc.stderr)
 
+        self.fx.allowed_direct_pairs = frozenset({("fixture", "gamma")})  # test-only seam
         # Missing or whitespace-only upstream_blocker is a policy error.
         expect_policy_error(
             f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "r"\n'
@@ -601,11 +628,12 @@ class GateProof(unittest.TestCase):
             "tokio_rustls", "universal-hash", "webpki-roots", "webpki_roots",
             "x25519-dalek", "zeroize", "SHA2", "Ring",
         )
+        self.fx.allowed_direct_pairs = frozenset({("fixture", "gamma"), *(("fixture", n) for n in denied)})  # test-only seam
         for name in denied:
             with self.subTest(name):
                 expect_policy_error(
                     f'[[skip]]\nroot = "fixture"\nname = "{name}"\nversion = "0.1.0"\nreason = "r"\n'
-                    f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "up 1.0"',
+                    f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "up 1.0.0"',
                     "crypto/RNG denylist",
                 )
         # A normal transitive skip (without allow_direct_duplicate = true) on getrandom still loads cleanly.
@@ -6605,6 +6633,8 @@ class VersionRules(unittest.TestCase):
         ) -> list[str]:
             policy = _bare_policy()
             policy.skips = entries
+            # Test-only seam: the pair under test is allowed, so these cases reach the four guardrails and the denylist.
+            policy.direct_duplicate_pairs = frozenset(("r", n) for n, _v in infos)
             root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
             out: list = []
             deps_check._check_duplicates(policy, root, infos, out, today)
@@ -6741,6 +6771,83 @@ class VersionRules(unittest.TestCase):
             with self.subTest(name):
                 infos = make_infos(name, "0.1.0", "1.0.0", direct=("1.0.0",), reg=("0.1.0",))
                 self.assertEqual(run(infos, [dskip(name, "0.1.0")]), ["duplicate-direct"])
+
+    def test_sw_165_the_escape_is_hard_coded_to_inference_kit_and_thiserror(self) -> None:
+        import datetime as dt
+
+        # The constant is exactly one pair. A change to it is a ruling, so this test names it.
+        self.assertEqual(deps_check.DIRECT_DUPLICATE_ALLOWED_PAIRS, frozenset({("inference-kit", "thiserror")}))
+        self.assertEqual(_bare_policy().direct_duplicate_pairs, deps_check.DIRECT_DUPLICATE_ALLOWED_PAIRS)
+
+        def escaped(root_id: str, name: str, pairs=None) -> bool:
+            infos = {}
+            for v in ("1.0.0", "2.0.0"):
+                ci = deps_check.CrateInfo(name, v, None, None, direct=v == "2.0.0")
+                ci.reached_from_registry = v == "1.0.0"
+                infos[(name, v)] = ci
+            entry = deps_check.SkipEntry(
+                name=name, version="1.0.0", root=root_id, reason="DJ-1", expires=TODAY_DATE + dt.timedelta(days=30),
+                allow_direct_duplicate=True, upstream_blocker="upstream 0.1.0",
+            )
+            policy = _bare_policy()
+            policy.skips = [entry]
+            if pairs is not None:
+                policy.direct_duplicate_pairs = pairs
+            out: list = []
+            root = deps_check.Root(root_id, "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
+            deps_check._check_duplicates(policy, root, infos, out, TODAY_DATE)
+            return not out
+
+        # With the checker's own default, only the one pair clears a direct duplicate.
+        self.assertTrue(escaped("inference-kit", "thiserror"))
+        for root_id, name in (
+            ("benixos", "serde"), ("benixos", "thiserror"), ("inference-kit", "serde"), ("inference-kit", "thiserror-impl"),
+            ("inference-kit", "Thiserror"), ("inference-kit-x", "thiserror"), ("fixture", "gamma"),
+        ):
+            with self.subTest(f"{root_id}/{name}"):
+                self.assertFalse(escaped(root_id, name))
+        # The set is read from the policy, so an empty set refuses even the one pair, and a wider one admits what it names.
+        self.assertFalse(escaped("inference-kit", "thiserror", frozenset()))
+        self.assertTrue(escaped("benixos", "serde", frozenset({("benixos", "serde")})))
+        self.assertFalse(escaped("benixos", "thiserror", frozenset({("benixos", "serde")})))
+        self.assertFalse(escaped("inference-kit", "serde", frozenset({("benixos", "serde")})))
+
+    def test_sw_166_a_skip_outside_the_pair_is_a_policy_error_through_the_command_line(self) -> None:
+        # No seam here: this is the real CLI, in a subprocess, against a copy of the real public policy.
+        base = Path(tempfile.mkdtemp(prefix="deps-pair-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        pol = base / "policy"
+        shutil.copytree(REPO_ROOT / "policy", pol)
+
+        def skip(root: str, name: str) -> str:
+            return (
+                f'\n[[skip]]\nroot = "{root}"\nname = "{name}"\nversion = "0.1.0"\nreason = "r"\n'
+                f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "upstream 0.1.0"\n'
+            )
+
+        base_skips = (pol / "skip.toml").read_text(encoding="utf-8")
+
+        def cli(root: str, name: str) -> subprocess.CompletedProcess:
+            (pol / "skip.toml").write_text(base_skips + skip(root, name), encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(CHECKER), "--policy-dir", str(pol), "check", "--mode", "strict", "--repo", str(base), "--root", "benixos"],
+                cwd=base, capture_output=True, text=True,
+            )
+
+        for root, name in (
+            ("benixos", "serde"), ("benixos", "thiserror"), ("inference-kit", "serde"), ("inference-kit", "thiserror-impl"),
+            ("inference-kit", "Thiserror"), ("identity-kit", "thiserror"),
+        ):
+            with self.subTest(f"{root}/{name}"):
+                proc = cli(root, name)
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("allowed only for inference-kit/thiserror (DJ-1)", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+        # The one pair loads: whatever the run says next, it is not a policy error about the pair.
+        proc = cli("inference-kit", "thiserror")
+        self.assertNotIn("DJ-1", proc.stderr, proc.stdout + proc.stderr)
+        policy = deps_check.load_policy(pol)
+        self.assertTrue(any(s.allow_direct_duplicate and (s.root, s.name) == ("inference-kit", "thiserror") for s in policy.skips))
 
     def test_sw_167_unrelated_names_are_not_duplicates(self) -> None:
         infos = {("a", "1.0.0"): deps_check.CrateInfo("a", "1.0.0", None, None), ("b", "2.0.0"): deps_check.CrateInfo("b", "2.0.0", None, None)}

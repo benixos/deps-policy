@@ -763,13 +763,13 @@ new = "pass"
 [[mutant]]
 id = "DEP-4/direct-skip-not-escaped-always"
 rule = "DEP-4"
-old = "if _direct_duplicate_escaped(name, infos, skips, today):\n                continue"
+old = "if _direct_duplicate_escaped(name, infos, skips, today, root.id, policy.direct_duplicate_pairs):\n                continue"
 new = "if False:\n                continue"
 
 [[mutant]]
 id = "DEP-4/direct-skip-always-escaped"
 rule = "DEP-4"
-old = "if _direct_duplicate_escaped(name, infos, skips, today):\n                continue"
+old = "if _direct_duplicate_escaped(name, infos, skips, today, root.id, policy.direct_duplicate_pairs):\n                continue"
 new = "if True:\n                continue"
 
 [[mutant]]
@@ -975,6 +975,84 @@ id = "DEP-4/direct-skip-denylist-drops-zeroize"
 rule = "DEP-4"
 old = "        \"x25519-dalek\",\n        \"zeroize\","
 new = "        \"x25519-dalek\","
+
+[[mutant]]
+id = "DEP-4/direct-pair-constant-widened"
+rule = "DEP-4"
+old = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({(\"inference-kit\", \"thiserror\")})"
+new = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({(\"inference-kit\", \"thiserror\"), (\"benixos\", \"serde\")})"
+
+[[mutant]]
+id = "DEP-4/direct-pair-constant-wrong-root"
+rule = "DEP-4"
+old = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({(\"inference-kit\", \"thiserror\")})"
+new = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({(\"benixos\", \"thiserror\")})"
+
+[[mutant]]
+id = "DEP-4/direct-pair-constant-wrong-crate"
+rule = "DEP-4"
+old = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({(\"inference-kit\", \"thiserror\")})"
+new = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({(\"inference-kit\", \"thiserror-impl\")})"
+
+[[mutant]]
+id = "DEP-4/direct-pair-constant-empty"
+rule = "DEP-4"
+old = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({(\"inference-kit\", \"thiserror\")})"
+new = "DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset()"
+
+[[mutant]]
+id = "DEP-4/direct-pair-parse-unchecked"
+rule = "DEP-4"
+old = "if (root, name) not in allowed_direct_pairs:"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-4/direct-pair-parse-name-only"
+rule = "DEP-4"
+old = "if (root, name) not in allowed_direct_pairs:"
+new = "if name not in {n for _r, n in allowed_direct_pairs}:"
+
+[[mutant]]
+id = "DEP-4/direct-pair-parse-root-only"
+rule = "DEP-4"
+old = "if (root, name) not in allowed_direct_pairs:"
+new = "if root not in {r for r, _n in allowed_direct_pairs}:"
+
+[[mutant]]
+id = "DEP-4/direct-pair-escape-unchecked"
+rule = "DEP-4"
+old = "if (root_id, name) not in allowed_pairs:\n        return False"
+new = "if False:\n        return False"
+
+[[mutant]]
+id = "DEP-4/direct-pair-escape-name-only"
+rule = "DEP-4"
+old = "if (root_id, name) not in allowed_pairs:"
+new = "if name not in {n for _r, n in allowed_pairs}:"
+
+[[mutant]]
+id = "DEP-4/direct-pair-escape-root-only"
+rule = "DEP-4"
+old = "if (root_id, name) not in allowed_pairs:"
+new = "if root_id not in {r for r, _n in allowed_pairs}:"
+
+[[mutant]]
+id = "DEP-4/direct-pair-escape-ignores-policy-set"
+rule = "DEP-4"
+old = "today, root.id, policy.direct_duplicate_pairs):"
+new = "today, root.id, DIRECT_DUPLICATE_ALLOWED_PAIRS):"
+
+[[mutant]]
+id = "DEP-4/direct-pair-load-policy-seam-dropped-in-parse"
+rule = "DEP-4"
+old = "entry_ = _parse_skip(s, where, allowed_direct_pairs)"
+new = "entry_ = _parse_skip(s, where)"
+
+[[mutant]]
+id = "DEP-4/direct-pair-load-policy-seam-dropped-in-policy"
+rule = "DEP-4"
+old = "direct_duplicate_pairs=allowed_direct_pairs,"
+new = "direct_duplicate_pairs=DIRECT_DUPLICATE_ALLOWED_PAIRS,"
 
 [[mutant]]
 id = "OVERLAY/overlay-direct-skip-upstream-blocker-allowed"

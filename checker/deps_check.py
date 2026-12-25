@@ -102,6 +102,13 @@ _TARGET_MAX_LEN = 64
 OVERLAY_SKIP_MAX_DAYS = 90
 # DJ-1 narrow direct-duplicate escape (public policy/skip.toml only): shares the same 90-day expiry cap (UTC today).
 DIRECT_SKIP_MAX_DAYS = 90
+# DJ-1: the ONE (root, crate) pair that may use the escape. DJ ruled: keep DEP-4 and add a single narrow, dated,
+# security-reviewed escape for `thiserror` in `inference-kit` only, where the older duplicate comes from an upstream we
+# cannot bump. It is a constant here and not a field of policy/skip.toml on purpose: policy data alone must never be able
+# to add a pair, because CI runs this checker against the policy of the same pull request. Widening the set is a new
+# ruling plus a reviewed change to this line (checker/ is covered by CODEOWNERS). `load_policy(allowed_direct_pairs=...)` is
+# the only way to hand another set to the checker and it is a test seam: the command line never passes it.
+DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({("inference-kit", "thiserror")})
 # DJ-1: crypto, TLS and secret-handling families may never use the direct-duplicate escape. Matched against the
 # canonical crates.io spelling (lowercase, '_' folded to '-'): exact names below, plus the `rand-*` and `rustls-*`
 # prefixes (covering rand_core, rand_chacha, rand_os, rand_pcg, rustls-webpki, rustls-pki-types, etc.).
@@ -420,6 +427,8 @@ class Policy:
     first_party_crates: dict[str, FirstPartyCrate] = field(default_factory=dict)
     # Set whenever first_party.toml is present (the keys are required there); None when the file is absent.
     first_party_owners: OwnerAllowlist | None = None
+    # DJ-1: the (root, crate) pairs that may use the direct-duplicate escape. Always the constant when loaded by the CLI.
+    direct_duplicate_pairs: "frozenset[tuple[str, str]]" = DIRECT_DUPLICATE_ALLOWED_PAIRS
 
 
 def _load_toml(path: Path) -> dict:
@@ -492,25 +501,33 @@ def _is_direct_skip_denied(name: str) -> bool:
     return norm in DIRECT_SKIP_DENYLIST or norm.startswith(DIRECT_SKIP_DENY_PREFIXES)
 
 
-def _parse_skip(s: dict, where: str) -> SkipEntry:
+def _parse_skip(
+    s: dict, where: str, allowed_direct_pairs: "frozenset[tuple[str, str]]" = DIRECT_DUPLICATE_ALLOWED_PAIRS
+) -> SkipEntry:
     _only(s, {"name", "version", "root", "reason", "expires", "allow_direct_duplicate", "upstream_blocker"}, where)
     reason = _req(s, "reason", str, where).strip()
     if not reason:
         raise PolicyError(f"{where}: reason must not be empty")
     name = _req(s, "name", str, where)
+    root = _req(s, "root", str, where)
     allow_direct = _bool(s, "allow_direct_duplicate", where)
     upstream_blocker = _opt_str(s, "upstream_blocker", where).strip()
     if allow_direct:
-        if not upstream_blocker:
-            raise PolicyError(f"{where}: allow_direct_duplicate = true requires a non-empty 'upstream_blocker'")
         if _is_direct_skip_denied(name):
             raise PolicyError(
                 f"{where}: {name!r} is on the crypto/RNG denylist and may never use allow_direct_duplicate (DEP-4)"
             )
+        if (root, name) not in allowed_direct_pairs:
+            allowed = ", ".join(f"{r}/{n}" for r, n in sorted(allowed_direct_pairs)) or "none"
+            raise PolicyError(
+                f"{where}: allow_direct_duplicate is allowed only for {allowed} (DJ-1), not {root!r}/{name!r}"
+            )
+        if not upstream_blocker:
+            raise PolicyError(f"{where}: allow_direct_duplicate = true requires a non-empty 'upstream_blocker'")
     return SkipEntry(
         name=name,
         version=_req(s, "version", str, where),
-        root=_req(s, "root", str, where),
+        root=root,
         reason=reason,
         expires=_date(_req(s, "expires", (str, _dt.date), where), where),
         allow_direct_duplicate=allow_direct,
@@ -578,11 +595,19 @@ def _parse_first_party(doc: dict) -> tuple[dict[str, FirstPartyCrate], OwnerAllo
     return out, owners
 
 
-def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()) -> Policy:
+def load_policy(
+    policy_dir: Path,
+    overlays: "list[Path] | tuple[Path, ...]" = (),
+    *,
+    allowed_direct_pairs: "frozenset[tuple[str, str]]" = DIRECT_DUPLICATE_ALLOWED_PAIRS,
+) -> Policy:
     """Load the public registry from ``policy_dir``, then merge each ``--overlay <repo>/deps`` (roots, budgets and skips only).
 
     The public files are validated against the public roots alone, so they can never name an overlay root and the
-    public registry loads identically with or without overlays."""
+    public registry loads identically with or without overlays.
+
+    ``allowed_direct_pairs`` is a TEST-ONLY seam for the DJ-1 escape (see DIRECT_DUPLICATE_ALLOWED_PAIRS): the command line
+    never passes it, so a policy file cannot widen the set."""
     policy_dir = Path(policy_dir)
     roots_doc = _load_toml(policy_dir / "roots.toml")
     _only(roots_doc, {"schema", "root"}, "roots.toml")
@@ -717,7 +742,7 @@ def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()
     skips: list[SkipEntry] = []
     for i, s in enumerate(_tables(skip_doc, "skip", "skip.toml")):
         where = f"skip.toml skip[{i}]"
-        entry_ = _parse_skip(s, where)
+        entry_ = _parse_skip(s, where, allowed_direct_pairs)
         if entry_.root not in roots:
             raise PolicyError(f"{where}: unknown root {entry_.root!r}")
         skips.append(entry_)
@@ -748,6 +773,7 @@ def load_policy(policy_dir: Path, overlays: "list[Path] | tuple[Path, ...]" = ()
         overlays=loaded,
         first_party_crates=first_party_crates,
         first_party_owners=first_party_owners,
+        direct_duplicate_pairs=allowed_direct_pairs,
     )
 
 
@@ -2139,8 +2165,12 @@ def _direct_duplicate_escaped(
     infos: list[CrateInfo],
     skips: dict[tuple[str, str], SkipEntry],
     today: _dt.date,
+    root_id: str,
+    allowed_pairs: "frozenset[tuple[str, str]]",
 ) -> bool:
-    """DJ-1 narrow direct-duplicate escape: returns True only when all four guardrails hold."""
+    """DJ-1 narrow direct-duplicate escape: True only for an allowed (root, crate) pair and when all four guardrails hold."""
+    if (root_id, name) not in allowed_pairs:
+        return False
     if _is_direct_skip_denied(name):
         return False
     direct_infos = [i for i in infos if i.direct]
@@ -2190,7 +2220,7 @@ def _check_duplicates(policy: Policy, root: Root, crates: dict, findings: list[F
         if direct:
             # DEP-4: a direct crate has exactly one semver-incompatible version per shipping lock,
             # except under the narrow DJ-1 direct-duplicate escape when all four guardrails hold.
-            if _direct_duplicate_escaped(name, infos, skips, today):
+            if _direct_duplicate_escaped(name, infos, skips, today, root.id, policy.direct_duplicate_pairs):
                 continue
             findings.append(
                 Finding(
