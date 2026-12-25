@@ -663,7 +663,7 @@ deny = [
     { crate = "security-framework-sys", reason = "0.2 row 28 (R25 decision 5): TLS backend is ring only; no macOS Security.framework TLS" },
     { crate = "sqlite3-src", reason = "0.2 row 28: no sqlite in the line" },
 ]
-# DEP-4: dated skip list for transitive semver duplicates (expiry enforced by the checker).
+# DEP-4: dated skip list for semver duplicates (expiry enforced by the checker).
 skip = [
     { crate = "base64@0.13.1", reason = "transitive via oauth2 4; leaves with the 0.2 row 26 split (identity-kit until 2027-03-31; inference-kit until 2027-03-31; substrate-kit until 2027-03-31)" },
     { crate = "base64@0.22.1", reason = "transitive, venue-node only, beside 0.23.1 everywhere else (benixos until 2027-03-31; identity-kit until 2027-03-31; inference-kit until 2027-03-31; substrate-kit until 2027-03-31)" },

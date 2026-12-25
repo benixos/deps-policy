@@ -33,7 +33,7 @@ functions = []
 
 [[rule]]
 id = "DEP-4"
-title = "versions: semver duplicates, the dated skip list, patch skew, direct crates"
+title = "versions: semver duplicates, the dated skip list, patch skew, direct crates and the narrow direct-duplicate escape"
 required = true
 codes = ["patch-skew", "duplicate-direct", "duplicate-version", "skip-expired", "skip-unused", "skip-too-long"]
 functions = []
@@ -95,7 +95,7 @@ id = "POLICY"
 title = "a malformed policy file is a policy error (exit 2), never a pass and never a traceback"
 required = true
 codes = []
-functions = ["_req", "_bool", "_opt_str", "_only", "_str_list", "_no_control", "_tables", "_date", "_checksum", "_scopes", "_parse_root", "_parse_skip", "_load_toml", "load_policy"]
+functions = ["_req", "_bool", "_opt_str", "_only", "_str_list", "_no_control", "_check_upstream_blocker", "_tables", "_date", "_checksum", "_scopes", "_parse_root", "_parse_skip", "_load_toml", "load_policy"]
 
 [[rule]]
 id = "GENERATE-DENY"
