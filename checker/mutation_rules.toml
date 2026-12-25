@@ -95,7 +95,7 @@ id = "POLICY"
 title = "a malformed policy file is a policy error (exit 2), never a pass and never a traceback"
 required = true
 codes = []
-functions = ["_req", "_bool", "_opt_str", "_only", "_str_list", "_no_control", "_tables", "_date", "_checksum", "_scopes", "_parse_root", "_parse_skip", "_load_toml", "load_policy"]
+functions = ["_req", "_bool", "_opt_str", "_only", "_str_list", "_no_control", "_check_upstream_blocker", "_tables", "_date", "_checksum", "_scopes", "_parse_root", "_parse_skip", "_load_toml", "load_policy"]
 
 [[rule]]
 id = "GENERATE-DENY"

@@ -859,8 +859,8 @@ new = "if False:\n            return False"
 [[mutant]]
 id = "DEP-4/direct-skip-upstream-blocker-whitespace-accepted"
 rule = "DEP-4"
-old = "upstream_blocker = _opt_str(s, \"upstream_blocker\", where).strip()"
-new = "upstream_blocker = _opt_str(s, \"upstream_blocker\", where)"
+old = "if not upstream_blocker.strip():"
+new = "if not upstream_blocker:"
 
 [[mutant]]
 id = "DEP-4/direct-skip-window-91-days"
@@ -1131,6 +1131,102 @@ id = "DEP-4/direct-skip-denylist-drops-sha-1"
 rule = "DEP-4"
 old = "        \"sha-1\",\n        \"sha1\","
 new = "        \"sha1\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-flagless-empty-accepted"
+rule = "DEP-4"
+old = "if \"upstream_blocker\" in s and not allow_direct:"
+new = "if upstream_blocker and not allow_direct:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-length-boundary"
+rule = "DEP-4"
+old = "if len(value) > UPSTREAM_BLOCKER_MAX_LEN:"
+new = "if len(value) >= UPSTREAM_BLOCKER_MAX_LEN:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-length-limit-299"
+rule = "DEP-4"
+old = "UPSTREAM_BLOCKER_MAX_LEN = 300"
+new = "UPSTREAM_BLOCKER_MAX_LEN = 299"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-length-limit-301"
+rule = "DEP-4"
+old = "UPSTREAM_BLOCKER_MAX_LEN = 300"
+new = "UPSTREAM_BLOCKER_MAX_LEN = 301"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-line-separators-ignored"
+rule = "DEP-4"
+old = "if cat == \"Cc\" or cat in (\"Zl\", \"Zp\"):"
+new = "if cat == \"Cc\":"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-line-separator-zl-ignored"
+rule = "DEP-4"
+old = "if cat == \"Cc\" or cat in (\"Zl\", \"Zp\"):"
+new = "if cat == \"Cc\" or cat in (\"Zp\",):"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-paragraph-separator-zp-ignored"
+rule = "DEP-4"
+old = "if cat == \"Cc\" or cat in (\"Zl\", \"Zp\"):"
+new = "if cat == \"Cc\" or cat in (\"Zl\",):"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-controls-ignored"
+rule = "DEP-4"
+old = "if cat == \"Cc\" or cat in (\"Zl\", \"Zp\"):"
+new = "if cat in (\"Zl\", \"Zp\"):"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-format-chars-ignored"
+rule = "DEP-4"
+old = "if cat == \"Cf\":"
+new = "if cat == \"Cn\":"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-pattern-prefix-only"
+rule = "DEP-4"
+old = "if re.fullmatch(r\"[A-Za-z0-9][A-Za-z0-9_-]* \" + _SEMVER_RE.pattern, value) is None:"
+new = "if re.match(r\"[A-Za-z0-9][A-Za-z0-9_-]* \" + _SEMVER_RE.pattern, value) is None:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-pattern-anywhere"
+rule = "DEP-4"
+old = "if re.fullmatch(r\"[A-Za-z0-9][A-Za-z0-9_-]* \" + _SEMVER_RE.pattern, value) is None:"
+new = "if re.search(r\"[A-Za-z0-9][A-Za-z0-9_-]* \" + _SEMVER_RE.pattern, value) is None:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-crate-part-dropped"
+rule = "DEP-4"
+old = "if re.fullmatch(r\"[A-Za-z0-9][A-Za-z0-9_-]* \" + _SEMVER_RE.pattern, value) is None:"
+new = "if re.fullmatch(_SEMVER_RE.pattern, value) is None:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-space-optional"
+rule = "DEP-4"
+old = "if re.fullmatch(r\"[A-Za-z0-9][A-Za-z0-9_-]* \" + _SEMVER_RE.pattern, value) is None:"
+new = "if re.fullmatch(r\"[A-Za-z0-9][A-Za-z0-9_-]* ?\" + _SEMVER_RE.pattern, value) is None:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-spaces-many"
+rule = "DEP-4"
+old = "if re.fullmatch(r\"[A-Za-z0-9][A-Za-z0-9_-]* \" + _SEMVER_RE.pattern, value) is None:"
+new = "if re.fullmatch(r\"[A-Za-z0-9][A-Za-z0-9_-]* +\" + _SEMVER_RE.pattern, value) is None:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-stripped-before-pattern"
+rule = "DEP-4"
+old = "_check_upstream_blocker(upstream_blocker, name, where)"
+new = "_check_upstream_blocker(upstream_blocker.strip(), name, where)"
+
+[[mutant]]
+id = "DEP-4/direct-skip-blocker-pattern-unchecked"
+rule = "DEP-4"
+old = "        _check_upstream_blocker(upstream_blocker, name, where)\n"
+new = "        pass\n"
 
 [[mutant]]
 id = "OVERLAY/overlay-direct-skip-upstream-blocker-allowed"

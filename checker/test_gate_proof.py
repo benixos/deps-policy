@@ -628,12 +628,12 @@ class GateProof(unittest.TestCase):
         expect_policy_error(
             f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "r"\n'
             f'expires = {NEAR}\nallow_direct_duplicate = true',
-            "upstream_blocker",
+            "requires a non-empty 'upstream_blocker'",
         )
         expect_policy_error(
             f'[[skip]]\nroot = "fixture"\nname = "gamma"\nversion = "1.0.0"\nreason = "r"\n'
             f'expires = {NEAR}\nallow_direct_duplicate = true\nupstream_blocker = "   "',
-            "upstream_blocker",
+            "requires a non-empty 'upstream_blocker'",
         )
         # Non-boolean allow_direct_duplicate is never coerced.
         expect_policy_error(
@@ -6845,6 +6845,75 @@ class VersionRules(unittest.TestCase):
         self.assertTrue(escaped("benixos", "serde", frozenset({("benixos", "serde")})))
         self.assertFalse(escaped("benixos", "thiserror", frozenset({("benixos", "serde")})))
         self.assertFalse(escaped("inference-kit", "serde", frozenset({("benixos", "serde")})))
+
+    def test_sw_165b_upstream_blocker_is_a_short_plain_crate_and_semver_and_needs_the_flag(self) -> None:
+        pairs = frozenset({("inference-kit", "thiserror")})
+
+        def parse(blocker, *, allow: bool = True, with_key: bool = True) -> deps_check.SkipEntry:
+            table = {
+                "root": "inference-kit", "name": "thiserror", "version": "1.0.69", "reason": "DJ-1",
+                "expires": TODAY_DATE + __import__("datetime").timedelta(days=30), "allow_direct_duplicate": allow,
+            }
+            if with_key:
+                table["upstream_blocker"] = blocker
+            return deps_check._parse_skip(table, "skip[0]", pairs)
+
+        def refused(blocker, needle: str, **kw) -> None:
+            with self.assertRaises(deps_check.PolicyError) as ctx:
+                parse(blocker, **kw)
+            self.assertIn(needle, str(ctx.exception))
+            self.assertNotIn("\x1b", str(ctx.exception))  # a refused value never reaches the terminal raw
+            self.assertNotIn("\u202e", str(ctx.exception))
+
+        # What is accepted: a crate and a SemVer version, one space between them, nothing else.
+        for ok in ("oauth2 4.4.2", "a 0.0.0", "x_y-z9 10.20.30", "oauth2 4.4.2-rc.1", "oauth2 4.4.2+build.5", "oauth2 4.4.2-rc.1+b"):
+            with self.subTest(ok):
+                self.assertEqual(parse(ok).upstream_blocker, ok)
+        # The length limit is on characters: 300 passes and 301 does not.
+        at_limit = "a" * (deps_check.UPSTREAM_BLOCKER_MAX_LEN - len(" 1.0.0")) + " 1.0.0"
+        self.assertEqual(len(at_limit), 300)
+        self.assertEqual(deps_check.UPSTREAM_BLOCKER_MAX_LEN, 300)
+        self.assertEqual(parse(at_limit).upstream_blocker, at_limit)
+        refused("a" + at_limit, "longer than 300 characters")
+        refused("a" * 100_000, "longer than 300 characters")
+        # Control characters (escape, newline, tab, NUL, DEL, a C1 control) and line separators.
+        for bad in ("\x1b[31moauth2 4.4.2", "oauth2 4.4.2\n", "oauth2\t4.4.2", "oauth2 4.4.2\x00", "oauth2 4.4.2\x7f", "oauth2 4.4.2\x85",
+                    "oauth2 4.4.2\u2028", "oauth2 4.4.2\u2029", "oauth2 4.4.2\r\nSigned-off-by: x"):
+            with self.subTest(repr(bad)):
+                refused(bad, "control or line-separator character")
+        # Bidirectional controls and other invisible format characters (Unicode category Cf).
+        for bad in ("oauth2 4.4.2\u202e", "\u202eoauth2 4.4.2", "oauth2\u200b 4.4.2", "oauth2 4.4.2\u2066", "oauth2 4.4.2\u200e",
+                    "oauth2 4.4.2\ufeff", "oauth2 4.4.2\u061c", "oauth2 4.4.2\u00ad"):
+            with self.subTest(repr(bad)):
+                refused(bad, "bidirectional or other format character")
+        # Not `<crate> <semver>`: free text, wrong spacing, a partial version, a second crate, a lookalike letter.
+        for bad in ("upstream", "alpha", "1.0.0", "alpha 1.0", "alpha v1.0.0", "alpha  1.0.0", " alpha 1.0.0", "alpha 1.0.0 ", "alpha 1.0.0 and beta 2.0.0",
+                    "alpha 01.0.0", "alpha 1.0.0-", "-alpha 1.0.0", "_alpha 1.0.0", "al pha 1.0.0", "alpha,beta 1.0.0", "alpha 1.0.0;rm",
+                    "\u0430lpha 1.0.0", "alpha 1.0.0 (see the issue tracker)", "see https://example.invalid/issue/1", "alpha1.0.0"):
+            with self.subTest(repr(bad)):
+                refused(bad, "must be '<crate> <semver>'")
+        # Empty or blank is its own, plainer error.
+        for bad in ("", "   ", " "):
+            with self.subTest(repr(bad)):
+                refused(bad, "requires a non-empty 'upstream_blocker'")
+        refused(None, "requires a non-empty 'upstream_blocker'", with_key=False)
+        # upstream_blocker without the flag is refused, valid or not, empty or not, even when the flag is spelled out as false.
+        for allow in (False,):
+            for blocker in ("oauth2 4.4.2", "", "not a blocker"):
+                with self.subTest((allow, blocker)):
+                    refused(blocker, "only meaningful with allow_direct_duplicate = true", allow=allow)
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check._parse_skip(
+                {"root": "inference-kit", "name": "thiserror", "version": "1.0.69", "reason": "r",
+                 "expires": TODAY_DATE, "upstream_blocker": "oauth2 4.4.2"},
+                "skip[0]", pairs,
+            )
+        self.assertIn("only meaningful with allow_direct_duplicate = true", str(ctx.exception))
+        # An ordinary skip, with neither key, still loads, and a blocker is not read for it.
+        plain = deps_check._parse_skip(
+            {"root": "benixos", "name": "syn", "version": "2.0.119", "reason": "r", "expires": TODAY_DATE}, "skip[0]", pairs
+        )
+        self.assertEqual((plain.allow_direct_duplicate, plain.upstream_blocker), (False, ""))
 
     def test_sw_166_a_skip_outside_the_pair_is_a_policy_error_through_the_command_line(self) -> None:
         # No seam here: this is the real CLI, in a subprocess, against a copy of the real public policy.

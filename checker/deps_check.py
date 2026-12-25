@@ -109,6 +109,9 @@ DIRECT_SKIP_MAX_DAYS = 90
 # ruling plus a reviewed change to this line (checker/ is covered by CODEOWNERS). `load_policy(allowed_direct_pairs=...)` is
 # the only way to hand another set to the checker and it is a test seam: the command line never passes it.
 DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({("inference-kit", "thiserror")})
+# DJ-1: `upstream_blocker` names the crates.io crate and version that pull in the OLDER duplicate, as `<crate> <semver>`.
+# It is read by people and printed in reports, so it is short, ASCII, one line and carries no control or format character.
+UPSTREAM_BLOCKER_MAX_LEN = 300
 # DJ-1: crypto, TLS and secret-handling families may never use the direct-duplicate escape. Matched against the
 # canonical crates.io spelling (lowercase, '_' folded to '-'): exact names below, plus the `aws-lc-*`, `openssl-*`, `rand-*`
 # and `rustls-*` prefixes (covering aws-lc-rs, openssl-src, rand_core, rand_chacha, rustls-webpki, rustls-pki-types, etc.).
@@ -265,6 +268,26 @@ def _no_control(value, where: str) -> None:
     """A string handed to cargo or used as a key never carries a NUL or another control character."""
     if isinstance(value, str) and any(ord(c) < 32 for c in value):
         raise PolicyError(f"{where}: {value[:40]!r} contains a control character")
+
+
+def _check_upstream_blocker(value: str, name: str, where: str) -> None:
+    """DJ-1 ``upstream_blocker``: ``<crate> <semver>``, the registry crate (and its version) that pulls in the older ``name``.
+
+    The value is read as written, never stripped: leading or trailing space, a newline, an escape sequence, a bidirectional or
+    other invisible format character, and a value over UPSTREAM_BLOCKER_MAX_LEN characters are each a policy error."""
+    if len(value) > UPSTREAM_BLOCKER_MAX_LEN:
+        raise PolicyError(f"{where}: 'upstream_blocker' is longer than {UPSTREAM_BLOCKER_MAX_LEN} characters ({len(value)})")
+    for c in value:
+        cat = unicodedata.category(c)
+        if cat == "Cc" or cat in ("Zl", "Zp"):
+            raise PolicyError(f"{where}: 'upstream_blocker' {value[:40]!r} contains a control or line-separator character")
+        if cat == "Cf":
+            raise PolicyError(f"{where}: 'upstream_blocker' {value[:40]!r} contains a bidirectional or other format character")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]* " + _SEMVER_RE.pattern, value) is None:
+        raise PolicyError(
+            f"{where}: 'upstream_blocker' {value[:40]!r} must be '<crate> <semver>', the crates.io crate and version that "
+            f"pull in the older {name} (for example 'oauth2 4.4.2')"
+        )
 
 
 def _tables(doc: dict, key: str, where: str) -> list[dict]:
@@ -534,7 +557,9 @@ def _parse_skip(
     name = _req(s, "name", str, where)
     root = _req(s, "root", str, where)
     allow_direct = _bool(s, "allow_direct_duplicate", where)
-    upstream_blocker = _opt_str(s, "upstream_blocker", where).strip()
+    upstream_blocker = _opt_str(s, "upstream_blocker", where)
+    if "upstream_blocker" in s and not allow_direct:
+        raise PolicyError(f"{where}: 'upstream_blocker' is only meaningful with allow_direct_duplicate = true; remove it")
     if allow_direct:
         if _is_direct_skip_denied(name):
             raise PolicyError(
@@ -545,8 +570,9 @@ def _parse_skip(
             raise PolicyError(
                 f"{where}: allow_direct_duplicate is allowed only for {allowed} (DJ-1), not {root!r}/{name!r}"
             )
-        if not upstream_blocker:
+        if not upstream_blocker.strip():
             raise PolicyError(f"{where}: allow_direct_duplicate = true requires a non-empty 'upstream_blocker'")
+        _check_upstream_blocker(upstream_blocker, name, where)
     return SkipEntry(
         name=name,
         version=_req(s, "version", str, where),
