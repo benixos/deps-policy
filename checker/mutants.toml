@@ -913,14 +913,14 @@ new = "if False:\n        return False"
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-rand-prefix-dropped"
 rule = "DEP-4"
-old = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\", \"rustls-\")"
-new = "DIRECT_SKIP_DENY_PREFIXES = (\"rustls-\",)"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"openssl-\", \"rand-\", \"rustls-\")"
+new = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"openssl-\", \"rustls-\")"
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-rustls-prefix-dropped"
 rule = "DEP-4"
-old = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\", \"rustls-\")"
-new = "DIRECT_SKIP_DENY_PREFIXES = (\"rand-\",)"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"openssl-\", \"rand-\", \"rustls-\")"
+new = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"openssl-\", \"rand-\")"
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-underscore-not-folded"
@@ -949,14 +949,14 @@ new = "        \"hkdf\","
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-ring"
 rule = "DEP-4"
-old = "        \"ring\",\n        \"rsa\","
-new = "        \"rsa\","
+old = "        \"ring\",\n        \"ripemd\","
+new = "        \"ripemd\","
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-ed25519"
 rule = "DEP-4"
-old = "        \"ed25519-dalek\",\n        \"getrandom\","
-new = "        \"getrandom\","
+old = "        \"ed25519-dalek\",\n        \"ed25519-zebra\","
+new = "        \"ed25519-zebra\","
 
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-blake3"
@@ -973,8 +973,8 @@ new = "        \"x25519-dalek\","
 [[mutant]]
 id = "DEP-4/direct-skip-denylist-drops-zeroize"
 rule = "DEP-4"
-old = "        \"x25519-dalek\",\n        \"zeroize\","
-new = "        \"x25519-dalek\","
+old = "        \"xsalsa20poly1305\",\n        \"zeroize\","
+new = "        \"xsalsa20poly1305\","
 
 [[mutant]]
 id = "DEP-4/direct-pair-constant-widened"
@@ -1053,6 +1053,84 @@ id = "DEP-4/direct-pair-load-policy-seam-dropped-in-policy"
 rule = "DEP-4"
 old = "direct_duplicate_pairs=allowed_direct_pairs,"
 new = "direct_duplicate_pairs=DIRECT_DUPLICATE_ALLOWED_PAIRS,"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-openssl-prefix-dropped"
+rule = "DEP-4"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"openssl-\", \"rand-\", \"rustls-\")"
+new = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"rand-\", \"rustls-\")"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-aws-lc-prefix-dropped"
+rule = "DEP-4"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"openssl-\", \"rand-\", \"rustls-\")"
+new = "DIRECT_SKIP_DENY_PREFIXES = (\"openssl-\", \"rand-\", \"rustls-\")"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-prefix-unanchored"
+rule = "DEP-4"
+old = "return norm in DIRECT_SKIP_DENYLIST or norm.startswith(DIRECT_SKIP_DENY_PREFIXES)"
+new = "return norm in DIRECT_SKIP_DENYLIST or any(p in norm for p in DIRECT_SKIP_DENY_PREFIXES)"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-prefix-without-dash"
+rule = "DEP-4"
+old = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc-\", \"openssl-\", \"rand-\", \"rustls-\")"
+new = "DIRECT_SKIP_DENY_PREFIXES = (\"aws-lc\", \"openssl\", \"rand\", \"rustls\")"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-exact-names-ignored"
+rule = "DEP-4"
+old = "return norm in DIRECT_SKIP_DENYLIST or norm.startswith(DIRECT_SKIP_DENY_PREFIXES)"
+new = "return norm.startswith(DIRECT_SKIP_DENY_PREFIXES)"
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-crypto-bigint"
+rule = "DEP-4"
+old = "        \"crypto-bigint\",\n        \"crypto-box\","
+new = "        \"crypto-box\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-elliptic-curve"
+rule = "DEP-4"
+old = "        \"elliptic-curve\",\n        \"getrandom\","
+new = "        \"getrandom\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-der"
+rule = "DEP-4"
+old = "        \"der\",\n        \"digest\","
+new = "        \"digest\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-md5"
+rule = "DEP-4"
+old = "        \"md5\",\n        \"native-tls\","
+new = "        \"native-tls\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-security-framework"
+rule = "DEP-4"
+old = "        \"security-framework\",\n        \"security-framework-sys\","
+new = "        \"security-framework-sys\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-untrusted"
+rule = "DEP-4"
+old = "        \"untrusted\",\n        \"webpki\","
+new = "        \"webpki\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-webpki"
+rule = "DEP-4"
+old = "        \"webpki\",\n        \"webpki-roots\","
+new = "        \"webpki-roots\","
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylist-drops-sha-1"
+rule = "DEP-4"
+old = "        \"sha-1\",\n        \"sha1\","
+new = "        \"sha1\","
 
 [[mutant]]
 id = "OVERLAY/overlay-direct-skip-upstream-blocker-allowed"

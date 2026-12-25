@@ -110,8 +110,9 @@ DIRECT_SKIP_MAX_DAYS = 90
 # the only way to hand another set to the checker and it is a test seam: the command line never passes it.
 DIRECT_DUPLICATE_ALLOWED_PAIRS = frozenset({("inference-kit", "thiserror")})
 # DJ-1: crypto, TLS and secret-handling families may never use the direct-duplicate escape. Matched against the
-# canonical crates.io spelling (lowercase, '_' folded to '-'): exact names below, plus the `rand-*` and `rustls-*`
-# prefixes (covering rand_core, rand_chacha, rand_os, rand_pcg, rustls-webpki, rustls-pki-types, etc.).
+# canonical crates.io spelling (lowercase, '_' folded to '-'): exact names below, plus the `aws-lc-*`, `openssl-*`, `rand-*`
+# and `rustls-*` prefixes (covering aws-lc-rs, openssl-src, rand_core, rand_chacha, rustls-webpki, rustls-pki-types, etc.).
+# README.md (DEP-4) lists the same names; a test keeps the two in step.
 DIRECT_SKIP_DENYLIST = frozenset(
     {
         "aead",
@@ -119,52 +120,74 @@ DIRECT_SKIP_DENYLIST = frozenset(
         "aes-gcm",
         "aes-gcm-siv",
         "argon2",
-        "aws-lc-rs",
-        "aws-lc-sys",
+        "bcrypt",
         "blake2",
         "blake3",
         "chacha20",
         "chacha20poly1305",
         "cipher",
         "constant-time-eq",
+        "crypto-bigint",
+        "crypto-box",
         "crypto-common",
         "curve25519-dalek",
+        "curve25519-dalek-derive",
+        "der",
         "digest",
         "ecdsa",
         "ed25519",
         "ed25519-dalek",
+        "ed25519-zebra",
+        "elliptic-curve",
         "getrandom",
         "hkdf",
         "hmac",
         "hpke",
         "hyper-rustls",
+        "hyper-tls",
         "k256",
+        "md-5",
+        "md5",
         "native-tls",
         "openssl",
-        "openssl-sys",
         "p256",
         "p384",
+        "p521",
         "pbkdf2",
+        "pem",
+        "pkcs8",
         "poly1305",
         "rand",
+        "rcgen",
         "ring",
+        "ripemd",
         "rsa",
         "rustls",
+        "salsa20",
+        "schannel",
         "scrypt",
+        "security-framework",
+        "security-framework-sys",
+        "sha-1",
         "sha1",
         "sha1-smol",
         "sha2",
         "sha3",
         "signature",
+        "spki",
         "subtle",
+        "tokio-native-tls",
         "tokio-rustls",
         "universal-hash",
+        "untrusted",
+        "webpki",
         "webpki-roots",
         "x25519-dalek",
+        "xsalsa20poly1305",
         "zeroize",
     }
 )
-DIRECT_SKIP_DENY_PREFIXES = ("rand-", "rustls-")
+DIRECT_SKIP_DENY_PREFIXES = ("aws-lc-", "openssl-", "rand-", "rustls-")
 
 # first_party.toml: the studio's own published crates. Each is named exactly (no prefix, no glob) and must be owned on
 # crates.io by this team; `check-first-party --online` is the one place that verifies it.

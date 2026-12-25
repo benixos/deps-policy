@@ -190,6 +190,34 @@ CONTROL_FOUNDATION = [
 ]
 
 
+# DJ-1: every name the direct-duplicate escape must refuse (crypto, TLS and secret-handling families), in the spellings a
+# policy file may use: the exact names of DIRECT_SKIP_DENYLIST (also with `_` for `-` and in upper case) and the members
+# of the `aws-lc-*`, `openssl-*`, `rand-*` and `rustls-*` prefix families.
+DJ1_DENIED_NAMES = (
+    "aead", "aes", "aes-gcm", "aes_gcm", "aes-gcm-siv", "argon2", "bcrypt", "blake2", "blake3", "chacha20",
+    "chacha20poly1305", "cipher", "constant-time-eq", "constant_time_eq", "crypto-bigint", "crypto-box", "crypto_box",
+    "crypto-common", "curve25519-dalek", "curve25519_dalek", "curve25519-dalek-derive", "der", "digest",
+    "ecdsa", "ed25519", "ed25519-dalek", "ed25519-zebra", "elliptic-curve", "getrandom", "hkdf", "hmac",
+    "hpke", "hyper-rustls", "hyper-tls", "k256", "md-5", "md5", "native-tls", "openssl", "p256", "p384", "p521",
+    "pbkdf2", "pem", "pkcs8", "poly1305", "rand", "rcgen", "ring", "ripemd", "rsa", "rustls", "salsa20", "schannel",
+    "scrypt", "security-framework", "security-framework-sys", "security_framework", "sha-1", "sha1", "sha1-smol",
+    "sha1_smol", "sha2", "sha3", "signature", "spki", "subtle", "tokio-native-tls", "tokio_native_tls", "tokio-rustls",
+    "tokio_rustls", "universal-hash", "untrusted", "webpki", "webpki-roots", "webpki_roots", "x25519-dalek",
+    "xsalsa20poly1305", "zeroize", "SHA2", "Ring", "WebPKI", "Md5",
+    # the prefix families
+    "openssl-sys", "openssl-src", "openssl-probe", "openssl-macros", "openssl_sys", "OpenSSL-Src",
+    "aws-lc-rs", "aws-lc-sys", "aws-lc-fips-sys", "aws_lc_rs", "AWS-LC-SYS",
+    "rand_core", "rand_chacha", "rand_os", "rand_pcg", "rand-core", "rand_xorshift",
+    "rustls-webpki", "rustls_pki_types", "rustls-pemfile", "rustls-native-certs",
+)
+# Names that sit next to the denylist and must NOT be refused by it: the prefixes are anchored and end with a dash.
+DJ1_NOT_DENIED_NAMES = (
+    "thiserror", "thiserror-impl", "serde", "randomx", "rando", "rand2", "randr", "rustlsx", "rustls2", "openssl2",
+    "openssls", "openssl3-x", "aws-lc", "awslc", "aws-lcrs", "aws_lc", "my-openssl-x", "xrand-core", "xaws-lc-rs",
+    "derive", "pemfile", "md5x", "ringbuf", "string", "webpkix", "untrusted2", "secure", "hmac2x",
+)
+
+
 class Fixture:
     extra_args: list[str] = []
     detect_build_dependencies = ["cc", "cmake", "bindgen"]
@@ -614,20 +642,7 @@ class GateProof(unittest.TestCase):
             "must be a boolean",
         )
         # Every crypto, TLS and secret-handling family crate is refused at policy load time.
-        denied = (
-            "aead", "aes", "aes-gcm", "aes_gcm", "aes-gcm-siv", "argon2",
-            "aws-lc-rs", "aws-lc-sys", "blake2", "blake3", "chacha20",
-            "chacha20poly1305", "cipher", "constant-time-eq", "constant_time_eq",
-            "crypto-common", "curve25519-dalek", "curve25519_dalek", "digest",
-            "ecdsa", "ed25519", "ed25519-dalek", "getrandom", "hkdf", "hmac",
-            "hpke", "hyper-rustls", "k256", "native-tls", "openssl", "openssl-sys",
-            "p256", "p384", "pbkdf2", "poly1305", "rand", "rand_core", "rand_chacha",
-            "rand_os", "rand_pcg", "rand-core", "ring", "rsa", "rustls",
-            "rustls-webpki", "rustls_pki_types", "scrypt", "sha1", "sha1-smol",
-            "sha1_smol", "sha2", "sha3", "signature", "subtle", "tokio-rustls",
-            "tokio_rustls", "universal-hash", "webpki-roots", "webpki_roots",
-            "x25519-dalek", "zeroize", "SHA2", "Ring",
-        )
+        denied = DJ1_DENIED_NAMES
         self.fx.allowed_direct_pairs = frozenset({("fixture", "gamma"), *(("fixture", n) for n in denied)})  # test-only seam
         for name in denied:
             with self.subTest(name):
@@ -6753,24 +6768,43 @@ class VersionRules(unittest.TestCase):
         )
 
         # Guardrail 4: crypto, TLS and secret-handling families are refused in _check_duplicates even if a SkipEntry is constructed directly.
-        denied = (
-            "aead", "aes", "aes-gcm", "aes_gcm", "aes-gcm-siv", "argon2",
-            "aws-lc-rs", "aws-lc-sys", "blake2", "blake3", "chacha20",
-            "chacha20poly1305", "cipher", "constant-time-eq", "constant_time_eq",
-            "crypto-common", "curve25519-dalek", "curve25519_dalek", "digest",
-            "ecdsa", "ed25519", "ed25519-dalek", "getrandom", "hkdf", "hmac",
-            "hpke", "hyper-rustls", "k256", "native-tls", "openssl", "openssl-sys",
-            "p256", "p384", "pbkdf2", "poly1305", "rand", "rand_core", "rand_chacha",
-            "rand_os", "rand_pcg", "rand-core", "ring", "rsa", "rustls",
-            "rustls-webpki", "rustls_pki_types", "scrypt", "sha1", "sha1-smol",
-            "sha1_smol", "sha2", "sha3", "signature", "subtle", "tokio-rustls",
-            "tokio_rustls", "universal-hash", "webpki-roots", "webpki_roots",
-            "x25519-dalek", "zeroize", "SHA2", "Ring",
-        )
+        denied = DJ1_DENIED_NAMES
         for name in denied:
             with self.subTest(name):
                 infos = make_infos(name, "0.1.0", "1.0.0", direct=("1.0.0",), reg=("0.1.0",))
                 self.assertEqual(run(infos, [dskip(name, "0.1.0")]), ["duplicate-direct"])
+
+    def test_sw_164b_the_denylist_matches_names_and_anchored_prefixes_and_not_their_neighbours(self) -> None:
+        denied = deps_check._is_direct_skip_denied
+        for name in DJ1_DENIED_NAMES:
+            with self.subTest(name):
+                self.assertTrue(denied(name), name)
+        for name in DJ1_NOT_DENIED_NAMES:
+            with self.subTest(name):
+                self.assertFalse(denied(name), name)
+        # Each prefix on its own (the member after the dash is arbitrary), and its bare spelling only where it is a crate.
+        for prefix in ("aws-lc-", "openssl-", "rand-", "rustls-"):
+            with self.subTest(prefix):
+                self.assertIn(prefix, deps_check.DIRECT_SKIP_DENY_PREFIXES)
+                self.assertTrue(denied(prefix + "anything"))
+                self.assertTrue(denied(prefix.replace("-", "_") + "anything"))
+                self.assertFalse(denied("x" + prefix + "anything"))
+                self.assertFalse(denied(prefix[:-1] + "x"))
+        self.assertEqual(len(deps_check.DIRECT_SKIP_DENY_PREFIXES), 4)
+        # The exact names are all in the test list (so a name added to the code without a case here fails), in canonical form.
+        for name in deps_check.DIRECT_SKIP_DENYLIST:
+            self.assertEqual(name, name.lower().replace("_", "-"))
+            self.assertIn(name, {n.lower().replace("_", "-") for n in DJ1_DENIED_NAMES}, name)
+
+    @unittest.skipUnless((REPO_ROOT / "README.md").is_file(), "the README is not part of the sweep's scratch copy")
+    def test_sw_164c_the_readme_lists_exactly_the_names_and_prefixes_the_code_refuses(self) -> None:
+        text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        m = re.search(r"<!-- dj1-denylist:begin -->\n(.*?)\n<!-- dj1-denylist:end -->", text, re.S)
+        self.assertIsNotNone(m, "README.md has no DJ-1 denylist block")
+        listed = re.findall(r"`([^`]+)`", m.group(1))
+        want = sorted(deps_check.DIRECT_SKIP_DENYLIST) + [p + "*" for p in deps_check.DIRECT_SKIP_DENY_PREFIXES]
+        self.assertEqual(sorted(listed), sorted(want))
+        self.assertEqual(len(listed), len(set(listed)), "a name is listed twice")
 
     def test_sw_165_the_escape_is_hard_coded_to_inference_kit_and_thiserror(self) -> None:
         import datetime as dt
