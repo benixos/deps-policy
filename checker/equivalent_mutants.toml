@@ -1,0 +1,87 @@
+# Mutants of checker/deps_check.py that no test can tell from the original, because the checker guards the same case a second
+# way. Each entry names one mutant by its exact id (no wildcards), says why in a sentence, and carries the fingerprint of the
+# change that `python3 checker/mutation_sweep.py --list` prints. If the code under an entry changes, the fingerprint stops
+# matching and the sweep stops until the equivalence is judged again. An allow-listed mutant is not run by default;
+# `--audit-equivalents` runs it, to find an entry that a test now kills (which then has to be removed).
+schema = 1
+
+[[equivalent]]
+id = "DEP-8/ratchet-empty-answer-accepted"
+fingerprint = "3d5dad15565f"
+reason = "git rev-parse --verify --quiet exits 0 only when it prints a resolved object name, so a zero exit with empty output cannot happen and the extra emptiness test never decides anything."
+
+[[equivalent]]
+id = "DEP-8/ratchet-ref-without-end-of-options"
+fingerprint = "3c175f7a290b"
+reason = "A base that starts with a dash is refused two lines earlier, before git is run, so the end-of-options marker is a second guard that no accepted base can ever reach."
+
+[[equivalent]]
+id = "FIRST-PARTY/lock-checksum-not-required"
+fingerprint = "2716a81d6cfe"
+reason = "A missing checksum becomes the empty string, and the empty string never fully matches the 64-hex pattern, so the explicit None test and the pattern test always agree."
+
+[[equivalent]]
+id = "OVERLAY/skip-file-checked-with-exists"
+fingerprint = "754a58ac34e3"
+reason = "A dangling skip.toml symlink is the only input where exists and lexists differ, and every overlay file that is a symlink is refused before this line is reached."
+
+[[equivalent]]
+id = "POLICY/native-deny-forbid-keys-read"
+fingerprint = "7d71960b7d3b"
+reason = "A deny ruling cannot carry forbid_build_dependencies at all (its key set is closed and the loader refuses it), so reading the key with the allow-only condition removed returns the same empty list."
+
+[[equivalent]]
+id = "CODEOWNERS/match-is-prefix-not-whole"
+fingerprint = "97d39ba11480"
+reason = "Every pattern is compiled to a regular expression that starts with a caret, so searching from anywhere and matching from the start are the same thing for it."
+
+[[equivalent]]
+id = "DEP-1/lock-mismatch-needs-no-checksum"
+fingerprint = "16646a14feb4"
+reason = "A crate's checksum is read from its Cargo.lock entry, so a crate that has one always has a lock entry and the second test (no lock entry at all) cannot fire for it anyway."
+
+
+[[equivalent]]
+id = "DEP-1/symlinked-dir-is-walked"
+fingerprint = "eef8033db91a"
+reason = "os.walk does not descend into a symlinked directory unless asked to follow links, so removing the symlink filter from the list of directories to enter enters nothing more."
+
+[[equivalent]]
+id = "DEP-6/proc-macro-children-not-build"
+fingerprint = "3f41d51669cc"
+reason = "A proc-macro node already has the scope proc-macro, which the same condition lists as one of the scopes that make a child a build crate, so testing the parent's flag as well is redundant."
+
+[[equivalent]]
+id = "POLICY/control-only-strings"
+fingerprint = "44eccce1d500"
+reason = "A value that is not a string is a number, a date, a list or a table, and the text of each of those escapes a control character instead of containing it, so looking at str(value) finds nothing the string test would have missed."
+
+[[equivalent]]
+id = "CODEOWNERS/case-fold-without-normalising-after"
+fingerprint = "69e5e16506e9"
+reason = "Unicode caseless matching normalises again after folding, but across every code point, alone and next to a letter, U+0301 and U+0345, the fold of an already decomposed string is already in NFD, so the second pass changes nothing."
+
+[[equivalent]]
+id = "DEP-9/git-listing-index-only-dropped"
+fingerprint = "cd3568feb89f"
+reason = "git ls-files lists the index when no other mode is given, so the --cached flag only spells out the default."
+
+[[equivalent]]
+id = "DEP-9/git-locale-not-c"
+fingerprint = "1893e42d07b5"
+reason = "The names come from the NUL-separated output, which the locale does not change; the locale only changes the wording of git's error text."
+
+[[equivalent]]
+id = "DEP-9/tree-package-text-single-line-only"
+fingerprint = "068118bfda08"
+reason = "The lazy and the greedy form of a dot-star before the end anchor must both reach the end of the text, and a dot stops at a newline either way, so they accept the same lines."
+
+[[equivalent]]
+id = "DEP-9/tree-source-matched-not-anchored"
+fingerprint = "a5fd98e4b5e8"
+reason = "re.match only matches at the start of the string, so a leading caret in the pattern is already implied and removing it changes nothing."
+
+[[equivalent]]
+id = "DEP-9/tree-verify-cached-by-directory-only-first"
+fingerprint = "45ea140c1a43"
+reason = "The cache holds what reading a manifest gives, so reading the same manifest again for each node gives the same answer and only costs time."

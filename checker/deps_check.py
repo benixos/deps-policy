@@ -912,8 +912,12 @@ def parse_tree(text: str) -> list[Node]:
         if source is not None:
             src = ("path:" + source) if _ABS_PATH_RE.match(source) else source
         feats = [f for f in fm.group("feat").split(",") if f]
+        if depth > len(stack):
+            # cargo prints a package one level below the previous line at most. A line that jumps further (or starts a block
+            # indented) would otherwise become a root of its own with a runtime scope: refuse it, as every other odd line.
+            raise RuntimeError(f"cargo tree line is {depth - len(stack)} level(s) deeper than the line above it: {raw!r}")
         stack = stack[:depth]
-        parent = stack[depth - 1] if depth > 0 and len(stack) >= depth else None
+        parent = stack[depth - 1] if depth > 0 else None
         edge = "root" if parent is None else parent.current_kind
         node = Node(m.group("name"), m.group("ver"), src, proc_macro, feats, depth, edge, parent)
         # scope of this occurrence
@@ -1617,11 +1621,13 @@ def _dep_tables(doc: dict):
 
 
 def _check_path_member(root: Root, repo: Path, target: Path, where: str) -> list[Finding]:
+    # The path comes from the file system, so it is compared exactly as it is: a directory called `crates/foo ` (a trailing
+    # blank or tab) is not the member `crates/foo`, and CODEOWNERS does not cover it as that member either. Only the paths in the
+    # policy files are normalised (see `_norm_rel`).
     try:
         rel = target.relative_to(repo.resolve()).as_posix() or "."
     except ValueError:
         return [Finding("path-outside-repo", root.id, f"{where}: path dependency {target} is outside the repository")]
-    rel = _norm_rel(rel)
     if rel not in root.first_party:
         return [
             Finding(

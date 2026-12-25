@@ -6,6 +6,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,26 +17,102 @@ concurrency:
 
 jobs:
   test:
+    # The gate-proof suite, the deny drift check and the ratchet, through the same entry point the tagging host runs.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Toolchain versions (python3 >= 3.11 for tomllib; cargo for cargo tree)
-        run: |
-          python3 --version
-          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
-          cargo --version
-      - name: Gate-proof suite
-        run: python3 -m unittest discover -s checker -p 'test_*.py' -v
-      - name: deny/deny.toml matches policy/
-        run: python3 checker/deps_check.py generate-deny --check
-      - name: Budgets only ratchet down
-        if: github.event_name == 'pull_request'
+      - name: Gate-proof suite, deny drift, budgets only ratchet down
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 checker/deps_check.py ratchet --base "$BASE_SHA"
+        run: |
+          set -eu
+          steps=self,suite,deny
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            steps=$steps,ratchet
+            export RATCHET_BASE="$BASE_SHA"
+          fi
+          scripts/tagging-host-check.sh --steps "$steps"
+
+  mutation-sweep:
+    # Every rule of the checker is deleted or bent in a scratch copy, one change at a time, and the gate-proof suite has to
+    # fail each time (see "Proving the gate" in the README). The mutants are split over six shards that run side by side;
+    # the six together are the whole sweep (every N-th mutant in id order, so a new mutant lands in exactly one shard).
+    name: mutation-sweep (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["0/6", "1/6", "2/6", "3/6", "4/6", "5/6"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mutation sweep
+        run: scripts/tagging-host-check.sh --steps self,sweep --shard "${{ matrix.shard }}"
+      - name: The sweep left nothing behind in the work tree
+        run: |
+          set -eu
+          if [ -n "$(git status --porcelain --ignored)" ]; then git status --porcelain --ignored; echo "work tree is not clean"; exit 1; fi
+
+  mutation-sweep-complete:
+    # A shard that never started (a changed matrix, a skipped job) would leave the sweep incomplete and still look green, so
+    # this job needs all of them and counts: exactly the six shards 0/6 to 5/6 must have run and passed.
+    needs: mutation-sweep
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: All six mutation-sweep shards ran and passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          RESULT: ${{ needs.mutation-sweep.result }}
+        run: |
+          set -eu
+          [ "$RESULT" = success ] || { echo "mutation-sweep: $RESULT"; exit 1; }
+          found=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "success") | .name | select(test("^mutation-sweep \\([0-5]/6\\)$"))] | sort | join(",")')
+          expected="mutation-sweep (0/6),mutation-sweep (1/6),mutation-sweep (2/6),mutation-sweep (3/6),mutation-sweep (4/6),mutation-sweep (5/6)"
+          echo "passed shards: $found"
+          [ "$found" = "$expected" ] || { echo "expected: $expected"; exit 1; }
+
+  audit-equivalents:
+    # Each mutant on the allow-list must still survive: if a test kills one now, its entry is stale and has to go.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit of the mutants listed as equivalent
+        run: scripts/tagging-host-check.sh --steps self,audit
+
+  tagging-host-check:
+    # The one command the tagging host runs, unsplit (self-check, suite, sweep, audit of the equivalents, deny drift, ratchet), so that "runs where the tag is cut" is proven on every merge and on
+    # demand and not assumed. Pull requests run its steps in the two jobs above, in parallel.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: scripts/tagging-host-check.sh
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -eu
+          base="${BEFORE_SHA:-}"
+          case "$base" in ""|0000000000000000000000000000000000000000) base=HEAD ;; esac
+          RATCHET_BASE="$base" scripts/tagging-host-check.sh
 
   first-party:
     # The only job that uses the network: it asks crates.io who owns each crate in policy/first_party.toml, and only when

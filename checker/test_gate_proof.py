@@ -10,8 +10,11 @@ Run: python3 -m unittest discover -s checker -p 'test_*.py' -v   (needs only pyt
 """
 from __future__ import annotations
 
+import argparse
+import contextlib
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -25,6 +28,7 @@ import threading
 import time
 import tomllib
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,6 +46,16 @@ TARGETS_TOML = "[" + ", ".join(f'"{t}"' for t in COUNTED_TARGETS) + "]"
 
 sys.path.insert(0, str(HERE))
 import deps_check  # noqa: E402
+
+
+def _new_tree(text: str) -> str:
+    """A `cargo tree` text written as `NAME vVER ...|` per line (the shorthand used by the older cases) in the format the checker
+    asks cargo for, `<features>|<package>|`: the empty feature list and a `|` are put in front of each package, after the branch."""
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"^((?:│   |    )*(?:├── |└── ))?([A-Za-z0-9_-]+ v.*)$", line)
+        out.append(f"{m.group(1) or ''}|{m.group(2)}" if m else line)
+    return "\n".join(out)
 
 
 def pkgsum(name: str, version: str) -> str:
@@ -78,6 +92,14 @@ VENDORED = {
     ("hashy", "1.0.10"): {"build_rs": True, "build_deps": {"cc": "1"}},
     ("hashy", "1.0.1-rc1"): {"build_rs": True, "build_deps": {"cc": "1"}},
     ("hashm", "1.0.1+x"): {"build_rs": True, "build_deps": {"cc": "1"}},
+
+
+    # Native code that shows only in the files it ships (a prebuilt archive), and a crate whose C build is for Windows only.
+    ("prebuilt", "1.0.0"): {"files": {"lib/prebuilt.a": "!<arch>\n"}},
+    ("winnative", "1.0.0"): {
+        "build_rs": True,
+        "extra_toml": "[target.'cfg(windows)'.build-dependencies]\ncc = \"1\"\n",
+    },
     ("sighook", "0.3.18"): {
         "build_rs": True,
         "extra_toml": '[features]\ndefault = ["channel"]\nchannel = []\nextended-siginfo-raw = ["dep:cc"]\n[build-dependencies]\ncc = { version = "1.0.0", optional = true }\n',
@@ -110,6 +132,8 @@ def make_vendor(vendor: Path) -> None:
         write(d / "src" / "lib.rs", "// fixture\n")
         if spec.get("build_rs"):
             write(d / "build.rs", "fn main() {}\n")
+        for rel, text in spec.get("files", {}).items():
+            write(d / rel, text)
         files = {
             str(p.relative_to(d)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(d.rglob("*"))
@@ -3751,6 +3775,2805 @@ class CommittedFoundationAdmissions(unittest.TestCase):
         self.assertEqual(entry.scopes, ["dev", "runtime"])
         self.assertEqual(entry.checksum, "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5")
         self.assertFalse(entry.build_script)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Cases the mutation sweep (checker/mutation_sweep.py) showed to be missing: each deletes or bends one rule of the
+# checker, and one of these fails. They are about rules that no earlier case reached on its own: the exact cargo command
+# line, the shapes of a bad lock, and the exit codes themselves.
+
+
+def _fake_cargo(shim_dir: Path) -> Path:
+    """A `cargo` on PATH that logs how it was called (arguments, directory, CARGO_NET_OFFLINE) and runs the real one."""
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    shim = shim_dir / "cargo"
+    shim.write_text(
+        "#!/bin/sh\n"
+        '{ printf "CWD=%s\\037OFFLINE=%s\\037" "$PWD" "${CARGO_NET_OFFLINE-unset}"; '
+        'for a in "$@"; do printf "ARG=%s\\037" "$a"; done; printf "\\n"; } >> "$SHIM_LOG"\n'
+        'exec "$REAL_CARGO" "$@"\n'
+    )
+    shim.chmod(0o755)
+    return shim
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class SweepClosure(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-gate-sw-")
+        self.fx = Fixture(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def strict(self) -> tuple[int, list[dict], str]:
+        return self.fx.check("strict")
+
+    # -- the exact way cargo is run (DEP-8, DEP-9) ---------------------------------------------------------------------
+
+    def test_sw_01_cargo_is_run_locked_offline_from_a_neutral_directory_with_every_argument(self) -> None:
+        # An artifact that turns a feature on and the default features off: the count must see both, so the budget below
+        # (3, while the closure is 4 with `extra`) is exceeded only if the feature reached cargo.
+        write(
+            self.fx.policy / "budgets.toml",
+            f"""
+            schema = 1
+            [[artifact]]
+            id = "app"
+            root = "fixture"
+            package = "app"
+            features = ["extra"]
+            no_default_features = true
+            privileged = false
+            baseline = 4
+            ceiling = 3
+            """,
+        )
+        log = self.fx.base / "cargo-calls.log"
+        shim_dir = self.fx.base / "shim"
+        _fake_cargo(shim_dir)
+        env = self.fx.env()
+        env.pop("CARGO_NET_OFFLINE")  # the checker has to set it itself
+        env.update({"PATH": f"{shim_dir}{os.pathsep}{env['PATH']}", "SHIM_LOG": str(log), "REAL_CARGO": shutil.which("cargo")})
+        proc = subprocess.run(
+            [sys.executable, str(CHECKER), "--policy-dir", str(self.fx.policy), "check", "--mode", "strict", "--repo", str(self.fx.repo),
+             "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json"],
+            cwd=self.fx.base, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("budget-exceeded", codes([f for r in json.loads(proc.stdout)["roots"] for f in r["findings"]]), proc.stdout)
+        calls = []
+        for line in log.read_text().splitlines():
+            parts = line.split("\x1f")
+            calls.append(
+                {"cwd": parts[0][4:], "offline": parts[1][8:], "args": [x[4:] for x in parts[2:] if x.startswith("ARG=")]}
+            )
+        workspace = [c for c in calls if "--workspace" in c["args"]]
+        artifact = [c for c in calls if "-p" in c["args"]]
+        self.assertEqual(len(workspace), 1, calls)
+        self.assertEqual(len(artifact), len(COUNTED_TARGETS), calls)
+        self.assertEqual(len(calls), 1 + len(COUNTED_TARGETS))
+        for c in calls:
+            a = c["args"]
+            self.assertEqual(a[0], "tree")
+            for flag in ("--locked", "--offline", "--no-dedupe"):
+                self.assertIn(flag, a)
+            self.assertEqual(a[a.index("--prefix") + 1], "indent")
+            self.assertEqual(c["offline"], "true", "the checker must set CARGO_NET_OFFLINE itself")
+            self.assertTrue(Path(c["cwd"]).name.startswith("deps-check-cwd-"), c["cwd"])
+            self.assertFalse(Path(c["cwd"]).resolve().is_relative_to(self.fx.repo.resolve()))
+            self.assertIn("--config", a)  # the vendored mirror
+            self.assertEqual([x for x in a if x.startswith("--target")], [x for x in a if x.startswith("--target=")])
+        self.assertEqual(workspace[0]["args"][workspace[0]["args"].index("-e") + 1], "normal,build,dev")
+        self.assertEqual(sorted(x for x in workspace[0]["args"] if x.startswith("--target=")), sorted(f"--target={t}" for t in COUNTED_TARGETS))
+        self.assertNotIn("-p", workspace[0]["args"])
+        for c in artifact:
+            a = c["args"]
+            self.assertEqual(a[a.index("-p") + 1], "app")
+            self.assertEqual(a[a.index("-e") + 1], "normal,build")
+            self.assertIn("--no-default-features", a)
+            self.assertEqual(a[a.index("-F") + 1], "extra")
+            self.assertNotIn("--workspace", a)
+            self.assertEqual(len([x for x in a if x.startswith("--target=")]), 1)
+        self.assertEqual(sorted(x for c in artifact for x in c["args"] if x.startswith("--target=")), sorted(f"--target={t}" for t in COUNTED_TARGETS))
+
+    def test_sw_02_every_counted_target_is_measured_and_the_largest_count_decides(self) -> None:
+        # One crate that exists on one target only: the maximum over the targets is what the ceiling is held against.
+        rc, findings, out = self.strict()
+        self.assertEqual(rc, deps_check.EXIT_OK, out)
+        doc = json.loads(out)["roots"][0]["artifacts"]["app"]
+        self.assertEqual(sorted(doc["per_target"]), sorted(COUNTED_TARGETS))
+        self.assertEqual(doc["max"], max(doc["per_target"].values()))
+        self.assertEqual(doc["max"], 3)
+        self.assertEqual(set(doc["per_target"].values()), {3})
+
+    # -- a bad lock is a finding, never a traceback and never a pass (DEP-9) -----------------------------------------------
+
+    LOCKS = {
+        "package is a number": "version = 3\npackage = 5\n",
+        "package is a list of numbers": "version = 3\npackage = [1, 2]\n",
+        "name is not a string": 'version = 3\n\n[[package]]\nname = 5\nversion = "1.0.0"\n',
+        "version is not a string": 'version = 3\n\n[[package]]\nname = "x"\nversion = 1\n',
+        "source is not a string": 'version = 3\n\n[[package]]\nname = "x"\nversion = "1.0.0"\nsource = 5\n',
+        "checksum is not a string": 'version = 3\n\n[[package]]\nname = "x"\nversion = "1.0.0"\nchecksum = 5\n',
+    }
+
+    def test_sw_03_every_shape_of_bad_lock_is_the_one_finding_lock_unreadable(self) -> None:
+        good = (self.fx.repo / "Cargo.lock").read_text()
+        for label, text in self.LOCKS.items():
+            with self.subTest(label):
+                (self.fx.repo / "Cargo.lock").write_text(text)
+                rc, findings, out = self.strict()
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                # Nothing else: cargo is never asked to resolve against a lock that cannot be read.
+                self.assertEqual(codes(findings), {"lock-unreadable"}, out)
+        (self.fx.repo / "Cargo.lock").write_text(good)
+        self.assertEqual(self.strict()[0], deps_check.EXIT_OK)
+
+    def test_sw_04_a_bad_lock_anywhere_in_the_repository_is_reported_with_its_path(self) -> None:
+        write(self.fx.repo / "vendored" / "inner" / "Cargo.lock", "this is [not toml\n")
+        rc, findings, out = self.strict()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertTrue(
+            any(f["code"] == "lock-unreadable" and f["message"].startswith("vendored/inner/Cargo.lock:") for f in findings), out
+        )
+
+    def test_sw_05_a_symlinked_bad_lock_is_both_a_symlink_and_unreadable(self) -> None:
+        # The static scan never reads through a symlink, so the root's own lock load is the only one that sees it.
+        real = self.fx.base / "real.lock"
+        shutil.move(self.fx.repo / "Cargo.lock", real)
+        real.write_text("this is [not toml\n")
+        (self.fx.repo / "Cargo.lock").symlink_to(real)
+        rc, findings, out = self.strict()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"symlink", "lock-unreadable"}, out)
+
+    def test_sw_06_a_missing_lock_is_the_one_finding_lock_missing(self) -> None:
+        (self.fx.repo / "Cargo.lock").unlink()
+        rc, findings, out = self.strict()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"lock-missing"}, out)
+
+    def test_sw_07_an_unreadable_manifest_is_a_finding(self) -> None:
+        write(self.fx.repo / "broken" / "Cargo.toml", "[package\nname = \n")
+        rc, findings, out = self.strict()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"manifest-unreadable"}, out)
+        self.assertTrue(any(f["message"].startswith("broken/Cargo.toml:") for f in findings), out)
+
+    def test_sw_08_each_failed_cargo_tree_is_its_own_finding(self) -> None:
+        # A dependency the lock does not have: the workspace closure and every artifact measurement fail.
+        self.fx.app_deps["not-vendored"] = '"1"'
+        self.fx.write_app()
+        rc, findings, out = self.strict()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        tree = [f["message"] for f in findings if f["code"] == "cargo-tree-failed"]
+        self.assertTrue(any(m.startswith("workspace closure unresolvable") for m in tree), tree)
+        for t in COUNTED_TARGETS:
+            self.assertTrue(any(m.startswith(f"artifact app ({t}):") for m in tree), (t, tree))
+
+    def test_sw_09_a_cargo_tree_line_that_cannot_be_parsed_raises(self) -> None:
+        with self.assertRaises(RuntimeError):
+            deps_check.parse_tree("this is not a cargo tree line\n")
+
+    # -- exit codes are 0, 1 and 2, literally (README) ------------------------------------------------------------------
+
+    def test_sw_10_exit_codes_are_the_documented_numbers(self) -> None:
+        self.assertEqual((deps_check.EXIT_OK, deps_check.EXIT_VIOLATIONS, deps_check.EXIT_ERROR), (0, 1, 2))
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.fx.app_deps["omega"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        proc = self.fx.run("check", "--mode", "advisory", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        (self.fx.policy / "roots.toml").write_text("schema = 1\nthis is [not toml\n")
+        proc = self.fx.run("check", "--mode", "strict", "--repo", str(self.fx.repo), "--root", "fixture", "--today", TODAY)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("policy error", proc.stderr)
+
+    def test_sw_11_an_os_error_outside_the_policy_is_exit_2_not_a_traceback(self) -> None:
+        # `--output` below a regular file: mkdir fails with an OSError that no policy check expects.
+        blocker = self.fx.base / "a-file"
+        blocker.write_text("x")
+        proc = self.fx.run("generate-deny", "--output", str(blocker / "sub" / "deny.toml"))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("refusing (fail closed)", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    # -- counted targets (DEP-9) ----------------------------------------------------------------------------------------
+
+    def test_sw_12_dropping_any_one_counted_target_is_refused(self) -> None:
+        for gone in COUNTED_TARGETS:
+            rest = [t for t in COUNTED_TARGETS if t != gone]
+            with self.subTest(gone):
+                with self.assertRaises(deps_check.PolicyError) as ctx:
+                    deps_check._targets({"targets": rest + ["riscv64gc-unknown-linux-gnu"]}, "w")
+                self.assertIn(gone, str(ctx.exception))
+        self.assertEqual(deps_check._targets({"targets": COUNTED_TARGETS}, "w"), COUNTED_TARGETS)
+        self.assertEqual(deps_check.REQUIRED_TARGETS, tuple(COUNTED_TARGETS))
+
+    def test_sw_13_a_target_triple_is_lower_case(self) -> None:
+        for bad in ("X86_64-unknown-linux-gnu", "x86_64-Unknown-linux-gnu", "x86_64-unknown-linux-GNU"):
+            with self.subTest(bad):
+                with self.assertRaises(deps_check.PolicyError):
+                    deps_check._targets({"targets": COUNTED_TARGETS + [bad]}, "w")
+
+
+class CodeownersSemantics(unittest.TestCase):
+    """CODEOWNERS is how a first-party member is protected, so its matching is pinned pattern by pattern (GitHub semantics)."""
+
+    def m(self, pattern: str, path: str, strict: bool = True) -> bool:
+        return deps_check._codeowners_match(pattern, path, strict=strict)
+
+    def test_sw_20_star_and_question_mark_never_cross_a_slash(self) -> None:
+        self.assertTrue(self.m("*.rs", "a.rs"))
+        self.assertTrue(self.m("*.rs", "src/deep/a.rs"))  # no slash in the pattern: any depth
+        self.assertFalse(self.m("/src/*.rs", "src/deep/a.rs"))
+        self.assertTrue(self.m("/src/*.rs", "src/a.rs"))
+        self.assertTrue(self.m("/a?c", "abc"))
+        self.assertFalse(self.m("/a?c", "a/c"))
+        self.assertFalse(self.m("/a?c", "ac"))
+
+    def test_sw_21_a_slash_anywhere_anchors_the_pattern_to_the_root(self) -> None:
+        self.assertTrue(self.m("docs/*", "docs/a.md"))
+        self.assertFalse(self.m("docs/*", "x/docs/a.md"))
+        self.assertTrue(self.m("docs", "x/docs/a.md"))  # no slash at all: any depth
+        self.assertFalse(self.m("/docs", "x/docs/a.md"))
+        self.assertTrue(self.m("/docs", "docs/a/b.md"))  # a name owns what is beneath it
+
+    def test_sw_22_double_star_crosses_directories(self) -> None:
+        self.assertTrue(self.m("/a/**", "a/b/c"))
+        self.assertFalse(self.m("/a/**", "a"))
+        self.assertFalse(self.m("/a/**", "a//b"))
+        self.assertTrue(self.m("**/x", "x"))
+        self.assertTrue(self.m("**/x", "a/b/x"))
+        self.assertTrue(self.m("/a/**/b", "a/b"))
+        self.assertTrue(self.m("/a/**/b", "a/x/y/b"))
+        self.assertFalse(self.m("/a/**/b", "a/x/y/c"))
+
+    def test_sw_23_a_trailing_slash_means_a_directory_and_what_is_inside_it(self) -> None:
+        self.assertTrue(self.m("/docs/", "docs/a/b"))
+        self.assertFalse(self.m("/docs/", "docs"))
+        self.assertTrue(self.m("/docs/*/", "docs/x/y"))
+        # GitHub: a wildcard final segment owns the direct files, and nothing deeper (strict); the broad reading owns more.
+        self.assertFalse(self.m("/docs/*/", "docs/x/y/z"))
+        self.assertTrue(self.m("/docs/*/", "docs/x/y/z", strict=False))
+        self.assertFalse(self.m("/crates/*", "crates/app/src/x.rs"))
+        self.assertTrue(self.m("/crates/*", "crates/app/src/x.rs", strict=False))
+        self.assertTrue(self.m("/crates/app", "crates/app/src/x.rs"))
+        self.assertFalse(self.m("/crates/a?p", "crates/app/src/x.rs"))  # `?` makes the last segment a wildcard too
+        self.assertTrue(self.m("/crates/a?p", "crates/app"))
+
+    def test_sw_24_syntax_github_rejects_matches_nothing(self) -> None:
+        for bad in ("!/a/", "\\#x", "a//b", "", "/", "//"):
+            with self.subTest(bad):
+                self.assertIsNone(deps_check._codeowners_regex(bad, strict=True))
+                self.assertFalse(self.m(bad, "a/b"))
+
+    def test_sw_24b_every_character_of_a_pattern_that_is_not_a_wildcard_is_literal(self) -> None:
+        for pattern, path, expect in (
+            ("/crates/a.b", "crates/a.b", True),
+            ("/crates/a.b", "crates/aXb", False),
+            ("/crates/a+b", "crates/a+b", True),
+            ("/crates/a+b", "crates/aab", False),
+            ("/crates/a$", "crates/a$", True),
+            ("/crates/a$", "crates/a", False),
+            ("/crates/a(b", "crates/a(b", True),
+            ("/crates/a(b", "crates/ab", False),
+            ("/crates/a[b]", "crates/a[b]", True),  # GitHub does not support brackets: they are literal
+            ("/crates/a[b]", "crates/ab", False),
+            ("/crates/a|b", "crates/a|b", True),
+            ("/crates/a|b", "crates/a", False),
+            ("/crates/a^b", "crates/a^b", True),
+            ("/crates/a\\b", "crates/a\\b", True),
+            ("/crates/a{2}", "crates/a{2}", True),
+            ("/crates/a{2}", "crates/aa", False),
+        ):
+            with self.subTest((pattern, path)):
+                self.assertEqual(self.m(pattern, path), expect)
+                self.assertEqual(self.m(pattern, path, strict=False), expect)
+
+    def test_sw_25_paths_are_compared_without_a_leading_slash_and_as_a_whole(self) -> None:
+        self.assertTrue(self.m("/crates/app/", "/crates/app/x"))
+        self.assertTrue(self.m("/crates/app/", "crates/app/x"))
+        self.assertFalse(self.m("/app/", "crates/app/x"))
+        self.assertFalse(self.m("/crates/app", "crates/application/x"))
+
+    def test_sw_26_the_last_matching_rule_wins_and_an_owner_less_rule_removes_ownership(self) -> None:
+        owns = deps_check.codeowners_owns
+        rules = [("/a/", ["@x"]), ("/a/b/", [])]
+        self.assertTrue(owns(rules, "a/c"))
+        self.assertFalse(owns(rules, "a/b/c"))
+        self.assertTrue(owns([("/a/b/", []), ("/a/", ["@x"])], "a/b/c"))  # the later, broader rule wins
+        self.assertFalse(owns(rules, "z/y"))  # nothing matches: not owned
+        # A later rule that only the broad reading matches does not un-own a file when it has owners itself.
+        self.assertTrue(owns([("*", ["@x"]), ("/a/*", ["@y"])], "a/b/deep/f"))
+        self.assertFalse(owns([("/a/", [])], "a/x"))
+        self.assertTrue(owns([("*", ["@x"])], "a/x"))
+        # The broad reading of an owner-less rule can un-own a file the narrow reading would grant: fail closed.
+        self.assertFalse(owns([("/a/*", ["@x"]), ("/a/b/*", [])], "a/b/deep/f"))
+        self.assertTrue(owns([("/a/*", ["@x"]), ("/z/*", [])], "a/f"))
+
+    def test_sw_27_the_file_is_read_from_the_first_location_that_exists_and_parsed_line_by_line(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="codeowners-") as tmp:
+            repo = Path(tmp)
+            self.assertIsNone(deps_check.load_codeowners(repo))
+            for loc, owner in ((".github/CODEOWNERS", "@gh"), ("CODEOWNERS", "@root"), ("docs/CODEOWNERS", "@docs")):
+                write(repo / loc, f"{owner}-only-line\n")
+            for loc, expect in ((".github/CODEOWNERS", "@gh"), ("CODEOWNERS", "@root"), ("docs/CODEOWNERS", "@docs")):
+                self.assertEqual(deps_check.load_codeowners(repo), [(f"{expect}-only-line", [])])
+                (repo / loc).unlink()
+            self.assertIsNone(deps_check.load_codeowners(repo))
+            write(
+                repo / ".github" / "CODEOWNERS",
+                "# a comment line\n\n   \n\t \n   /a/   @x   @y   \n/b/ @z # trailing comment\n   # indented comment\n#/c/ @w\n\t/d/\n",
+            )
+            self.assertEqual(
+                deps_check.load_codeowners(repo), [("/a/", ["@x", "@y"]), ("/b/", ["@z"]), ("/d/", [])]
+            )
+
+    def test_sw_28_a_member_is_covered_only_if_every_probe_and_every_real_file_is_owned(self) -> None:
+        covers = deps_check.codeowners_covers
+        self.assertTrue(covers([("/crates/app/", ["@x"])], "crates/app"))
+        self.assertTrue(covers([("*", ["@x"])], "crates/app"))
+        self.assertFalse(covers([("/crates/app/Cargo.toml", ["@x"])], "crates/app"))  # a new nested file would be unowned
+        self.assertFalse(covers([("/crates/app/*.toml", ["@x"])], "crates/app"))  # the direct file only
+        self.assertFalse(covers([("/crates/app/src/", ["@x"])], "crates/app"))  # the nested file only
+        self.assertFalse(covers([("/crates/app/", ["@x"]), ("/crates/app/secret.rs", [])], "crates/app", ["crates/app/secret.rs"]))
+        self.assertTrue(covers([("/crates/app/", ["@x"])], "crates/app", ["crates/app/ok.rs"]))
+        self.assertTrue(covers([("/", ["@x"]), ("*", ["@x"])], ".", ["Cargo.toml"]))
+        self.assertEqual(deps_check._codeowners_probes("."), ["Cargo.toml", "src/deps-check-probe/nested.rs"])
+        self.assertEqual(deps_check._codeowners_probes(""), ["Cargo.toml", "src/deps-check-probe/nested.rs"])
+        self.assertEqual(deps_check._codeowners_probes("crates/app/"), ["crates/app/Cargo.toml", "crates/app/src/deps-check-probe/nested.rs"])
+
+    def test_sw_29_a_members_files_are_listed_without_build_output_and_never_through_a_symlink(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="members-") as tmp:
+            repo = Path(tmp) / "repo"
+            write(repo / "crates" / "app" / "Cargo.toml", "x = 1\n")
+            write(repo / "crates" / "app" / "src" / "lib.rs", "//\n")
+            for skipped in ("target", ".git", "node_modules"):
+                write(repo / "crates" / "app" / skipped / "f.rs", "//\n")
+            self.assertEqual(deps_check._member_files(repo, "crates/app"), ["crates/app/Cargo.toml", "crates/app/src/lib.rs"])
+            self.assertEqual(deps_check._member_files(repo, "crates/missing"), [])
+            outside = Path(tmp) / "outside"
+            write(outside / "secret.rs", "//\n")
+            (repo / "linked").symlink_to(outside, target_is_directory=True)
+            self.assertEqual(deps_check._member_files(repo, "linked"), [])
+            self.assertEqual(deps_check._member_files(repo, "."), sorted(deps_check._member_files(repo, ".")))
+            self.assertIn("crates/app/Cargo.toml", deps_check._member_files(repo, "."))
+
+    def test_sw_30_a_repository_without_codeowners_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gate-co-") as tmp:
+            fx = Fixture(Path(tmp))
+            (fx.repo / ".github" / "CODEOWNERS").unlink()
+            rc, findings, out = fx.check("strict")
+            self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+            self.assertTrue(any(f["code"] == "codeowners" and "no CODEOWNERS file" in f["message"] for f in findings), out)
+
+
+YESTERDAY = "2026-12-16"  # the day before TODAY
+EXC = (
+    '[[exception]]\nname = "{name}"\nversion = "{ver}"\nchecksum = "{ck}"\nroot = "{root}"\nartifacts = {arts}\n'
+    'scopes = ["runtime"]\nallowed_features = []\nreason = "fixture T2"\nruled_by = "test"\nexpires = {exp}'
+)
+PATCH_EXC = (
+    '[[patch]]\nroot = "{root}"\nmanifest = "{manifest}"\npackage = "{package}"\nreason = "fixture"\nruled_by = "test"\nexpires = {exp}'
+)
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class ExceptionsAndSkips(unittest.TestCase):
+    """T2 exceptions, [patch] exceptions and dated skips: what each one covers, to the day, and for which root only."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-gate-exc-")
+        self.fx = Fixture(Path(self._tmp.name))
+        # A second root in the registry: its entries must never act on the fixture root.
+        roots = self.fx.policy / "roots.toml"
+        roots.write_text(
+            roots.read_text() + f'\n[[root]]\nid = "other"\nrepo = "fixture/other"\ntargets = {TARGETS_TOML}\nfirst_party = []\n'
+        )
+        self.fx.write_roots_and_budgets = lambda: None  # keep the two-root file
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def omega(self) -> None:
+        self.fx.app_deps["omega"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        self.fx.budget = 4
+        budgets = self.fx.policy / "budgets.toml"
+        budgets.write_text(re.sub(r"(baseline|ceiling) = \d+", lambda m: f"{m.group(1)} = 4", budgets.read_text()))
+
+    def exc(self, **kw) -> str:
+        args = {"name": "omega", "ver": "1.0.0", "ck": pkgsum("omega", "1.0.0"), "root": "fixture", "arts": '["app"]', "exp": FUTURE}
+        args.update(kw)
+        return EXC.format(**args)
+
+    def check(self) -> tuple[int, set[str], str]:
+        self.fx.write_rulings()
+        rc, findings, out = self.fx.check("strict")
+        return rc, codes(findings), out
+
+    def test_sw_40_an_exception_covers_exactly_its_crate_version_root_and_artifact(self) -> None:
+        self.omega()
+        self.fx.exceptions = [self.exc()]
+        rc, found, out = self.check()
+        self.assertEqual((rc, found), (0, set()), out)
+        for label, kw in {
+            "another crate": {"name": "gamma-x", "ck": pkgsum("gamma-x", "1.0.0")},
+            "another version": {"ver": "9.9.9"},
+            "another root": {"root": "other"},
+        }.items():
+            with self.subTest(label):
+                self.fx.exceptions = [self.exc(**kw)]
+                rc, found, out = self.check()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("unlisted", found, out)
+        with self.subTest("another artifact"):
+            self.fx.exceptions = [self.exc(arts='["elsewhere"]')]
+            rc, found, out = self.check()
+            self.assertEqual((rc, found), (1, {"exception-scope"}), out)
+
+    def test_sw_41_an_exception_is_good_through_its_last_day_and_only_for_its_own_root(self) -> None:
+        self.omega()
+        for exp, expect in ((TODAY, 0), (YESTERDAY, 1)):
+            with self.subTest(exp):
+                self.fx.exceptions = [self.exc(exp=exp)]
+                rc, found, out = self.check()
+                self.assertEqual(rc, expect, out)
+                self.assertEqual(found, set() if not expect else {"exception-expired"}, out)
+        with self.subTest("an expired exception of another root"):
+            self.fx.exceptions = [self.exc(), self.exc(name="gamma-x", ck=pkgsum("gamma-x", "1.0.0"), root="other", exp=PAST)]
+            rc, found, out = self.check()
+            self.assertEqual((rc, found), (0, set()), out)
+
+    def test_sw_42_an_exception_alongside_a_foundation_entry_adds_its_scopes_and_is_not_scoped_to_artifacts(self) -> None:
+        self.omega()
+        # Listed for build only, excepted for runtime: together they cover how the crate is used.
+        self.fx.foundation.append(entry("omega", "1.0.0", ["build"], features=[]))
+        self.fx.exceptions = [self.exc(arts='["elsewhere"]')]
+        rc, found, out = self.check()
+        self.assertEqual((rc, found), (0, set()), out)
+        # Without the exception the runtime use is not listed.
+        self.fx.exceptions = []
+        rc, found, out = self.check()
+        self.assertEqual((rc, found), (1, {"scope-unlisted"}), out)
+
+    def test_sw_43_a_skip_is_good_through_its_last_day_and_only_for_its_own_root(self) -> None:
+        self.fx.app_deps["delta"] = '"1"'  # delta -> gamma 2, alpha -> gamma 1
+        self.fx.write_app()
+        self.fx.lock()
+        self.fx.budget = 5
+        budgets = self.fx.policy / "budgets.toml"
+        budgets.write_text(re.sub(r"(baseline|ceiling) = \d+", lambda m: f"{m.group(1)} = 5", budgets.read_text()))
+        skip = '[[skip]]\nroot = "{root}"\nname = "gamma"\nversion = "1.0.0"\nreason = "fixture"\nexpires = {exp}'
+        for exp, expect in ((TODAY, set()), (YESTERDAY, {"skip-expired"})):
+            with self.subTest(exp):
+                self.fx.skips = [skip.format(root="fixture", exp=exp)]
+                rc, found, out = self.check()
+                self.assertEqual(found, expect, out)
+        with self.subTest("another root's skip neither clears nor expires here"):
+            self.fx.skips = [skip.format(root="other", exp=FUTURE)]
+            rc, found, out = self.check()
+            self.assertEqual(found, {"duplicate-version"}, out)
+            self.fx.skips = [skip.format(root="fixture", exp=FUTURE), skip.format(root="other", exp=PAST)]
+            rc, found, out = self.check()
+            self.assertEqual((rc, found), (0, set()), out)
+
+    # -- [patch] and [replace] (DEP-5, DEP-2) ---------------------------------------------------------------------------
+
+    def patch_in_manifest(self, table: str = "[patch.crates-io]\nunused-x = { path = \"patched/unused-x\" }\n") -> None:
+        write(self.fx.repo / "patched" / "unused-x" / "Cargo.toml", '[package]\nname = "unused-x"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(self.fx.repo / "patched" / "unused-x" / "src" / "lib.rs", "// patched\n")
+        with (self.fx.repo / "Cargo.toml").open("a") as fh:
+            fh.write("\n" + table)
+        self.fx.lock()
+
+    def test_sw_44_a_patch_exception_matches_root_manifest_and_package_and_expires_by_the_day(self) -> None:
+        self.patch_in_manifest()
+        pe = lambda **kw: PATCH_EXC.format(**{"root": "fixture", "manifest": "Cargo.toml", "package": "unused-x", "exp": FUTURE, **kw})
+        self.fx.patches = [pe()]
+        rc, found, out = self.check()
+        self.assertEqual((rc, found), (0, set()), out)
+        self.fx.patches = [pe(exp=TODAY)]
+        self.assertEqual(self.check()[:2], (0, set()))
+        for label, kw in {"root": {"root": "other"}, "manifest": {"manifest": "crates/app/Cargo.toml"}, "package": {"package": "other-pkg"}}.items():
+            with self.subTest(label):
+                self.fx.patches = [pe(**kw)]
+                rc, found, out = self.check()
+                self.assertEqual((rc, found), (1, {"patch"}), out)
+        self.fx.patches = [pe(exp=YESTERDAY)]
+        self.fx.write_rulings()
+        rc, findings, out = self.fx.check("strict")
+        msgs = [f["message"] for f in findings if f["code"] == "exception-expired"]
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(any("[patch] unused-x exception expired" in m for m in msgs), msgs)  # where it is used
+        self.assertTrue(any(m.startswith("exceptions.toml patch unused-x in Cargo.toml expired") for m in msgs), msgs)  # per root
+
+    def test_sw_45_an_expired_patch_exception_is_reported_even_when_nothing_uses_it(self) -> None:
+        self.fx.patches = [PATCH_EXC.format(root="fixture", manifest="Cargo.toml", package="unused-x", exp=PAST)]
+        rc, found, out = self.check()
+        self.assertEqual((rc, found), (1, {"exception-expired"}), out)
+        # Another root's expired entry is not this root's business.
+        self.fx.patches = [PATCH_EXC.format(root="other", manifest="Cargo.toml", package="unused-x", exp=PAST)]
+        self.assertEqual(self.check()[:2], (0, set()))
+
+    def test_sw_46_replace_and_empty_patch_tables_are_overrides_too(self) -> None:
+        write(self.fx.repo / "patched" / "alpha" / "Cargo.toml", '[package]\nname = "alpha"\nversion = "1.0.0"\nedition = "2021"\n')
+        with (self.fx.repo / "Cargo.toml").open("a") as fh:
+            fh.write('\n[replace]\n"alpha:1.0.0" = { path = "patched/alpha" }\n')
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(any(f["code"] == "patch" and "[replace] overrides alpha:1.0.0" in f["message"] for f in findings), out)
+        (self.fx.repo / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "2"\nmembers = ["crates/app"]\n\n[patch.crates-io]\n'
+        )
+        rc, findings, out = self.fx.check("strict")
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(any(f["code"] == "patch" and "overrides <empty>" in f["message"] for f in findings), out)
+        # An exception for the real package name covers [replace]; the placeholder name covers nothing.
+        self.fx.patches = [PATCH_EXC.format(root="fixture", manifest="Cargo.toml", package="<empty>", exp=FUTURE)]
+        self.fx.write_rulings()
+        rc, findings, out = self.fx.check("strict")
+        self.assertNotIn("patch", codes(findings), out)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is required for the ratchet tests")
+class RatchetClosure(unittest.TestCase):
+    """What the budget ratchet refuses, case by case, including every way its base ref can be malformed or mistyped."""
+
+    setUp, tearDown, ratchet, edit = Ratchet.setUp, Ratchet.tearDown, Ratchet.ratchet, Ratchet.edit
+
+    def commit_budgets(self, text: str) -> str:
+        self.budgets.write_text(text)
+        _git(self.top, "add", "policy")
+        _git(self.top, "commit", "-q", "-m", "budgets")
+        return _git(self.top, "rev-parse", "HEAD")
+
+    def test_sw_50_a_base_that_is_not_a_plain_ref_is_refused_before_git_is_asked(self) -> None:
+        _git(self.top, "update-ref", "refs/heads/-x", self.base)  # a branch whose name looks like an option
+        for bad in ("", "   ", "--all", "-x"):
+            with self.subTest(repr(bad)):
+                # `--base=<value>`: argparse would take a separate `--all` for an option of its own.
+                proc = subprocess.run(
+                    [sys.executable, str(CHECKER), "--policy-dir", str(self.top / "policy"), "ratchet", f"--base={bad}"],
+                    capture_output=True, text=True, cwd=self.top,
+                )
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn("is not a git ref", proc.stderr)
+
+    def test_sw_51_a_base_must_be_a_commit_not_just_an_object(self) -> None:
+        for tree in (f"{self.base}^{{tree}}", f"{self.base}:policy/budgets.toml"):
+            proc = self.ratchet(tree)
+            self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, tree + proc.stdout + proc.stderr)
+            self.assertIn("does not resolve to a commit", proc.stderr)
+        self.assertEqual(self.ratchet(f"{self.base}^{{commit}}").returncode, deps_check.EXIT_OK)
+
+    def test_sw_52_a_budgets_file_outside_a_git_work_tree_cannot_be_ratcheted(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="no-git-") as tmp:
+            shutil.copytree(REPO_ROOT / "policy", Path(tmp) / "policy")
+            proc = subprocess.run(
+                [sys.executable, str(CHECKER), "--policy-dir", str(Path(tmp) / "policy"), "ratchet", "--base", "HEAD"],
+                capture_output=True, text=True, cwd=tmp, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(tmp).parent)},
+            )
+            self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+            self.assertIn("not inside a git work tree", proc.stderr)
+
+    def test_sw_53_a_base_budgets_file_that_cannot_be_trusted_is_a_policy_error(self) -> None:
+        good = self.budgets.read_text()
+        cases = {
+            "unparseable": ("this is [not toml\n", "unparseable"),
+            "artifact is not an array": ("schema = 1\nartifact = 5\n", "array of tables"),
+            "artifact entry is not a table": ("schema = 1\nartifact = [1]\n", "not a table"),
+            "duplicate id": (good + '\n[[artifact]]\nid = "benix"\nroot = "benixos"\npackage = "benix"\nbaseline = 1\nceiling = 1\n', "duplicate artifact id"),
+            "ceiling is a string": (good.replace("ceiling = 29", 'ceiling = "29"'), "ceiling"),
+            "privileged is a string": (good.replace("privileged = true", 'privileged = "true"'), "privileged"),
+            "ceiling is a bool": (good.replace("ceiling = 29", "ceiling = true"), "ceiling"),
+        }
+        for label, (text, needle) in cases.items():
+            with self.subTest(label):
+                self.budgets.write_text(good)
+                base = self.commit_budgets(text)
+                self.budgets.write_text(good)
+                proc = self.ratchet(base)
+                self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                self.assertIn(needle, proc.stderr)
+
+    def test_sw_54_repointing_only_the_root_is_a_rename_too(self) -> None:
+        self.edit('id = "venue-ctl"\nroot = "benixos"', 'id = "venue-ctl"\nroot = "identity-kit"')
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertIn("that is a rename", proc.stdout)
+
+    def test_sw_55_a_ruling_that_is_only_blanks_is_no_ruling(self) -> None:
+        extra = '\n[[artifact]]\nid = "newbie"\nroot = "benixos"\npackage = "newbie"\nbaseline = 9\nceiling = 9\nruled_by = "   "\n'
+        self.budgets.write_text(self.budgets.read_text() + extra)
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertIn("newbie is new", proc.stdout)
+
+    def test_sw_56_dropping_privilege_is_refused_only_for_an_artifact_that_had_it(self) -> None:
+        # venue-ctl was never privileged: making benix privileged (false -> true) or leaving venue-ctl alone is fine.
+        self.edit('id = "venue-ctl"\nroot = "benixos"\npackage = "venue-ctl"\n', 'id = "venue-ctl"\nroot = "benixos"\npackage = "venue-ctl"\nprivileged = true\n')
+        self.assertEqual(self.ratchet(self.base).returncode, deps_check.EXIT_OK)
+
+    def test_sw_57_a_ceiling_equal_to_the_base_passes_and_one_above_fails(self) -> None:
+        self.assertEqual(self.ratchet(self.base).returncode, deps_check.EXIT_OK)
+        self.edit("baseline = 29\nceiling = 29", "baseline = 30\nceiling = 30")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS)
+        self.assertIn("ceiling raised 29 -> 30", proc.stdout)
+
+    def test_sw_58_the_artifact_budget_parser_refuses_a_ceiling_above_its_baseline_or_below_zero(self) -> None:
+        parse = deps_check._parse_artifact
+        base = {"id": "a", "root": "r", "package": "p"}
+        self.assertEqual(parse({**base, "baseline": 3, "ceiling": 3}, "w").ceiling, 3)
+        self.assertEqual(parse({**base, "baseline": 0, "ceiling": 0}, "w").ceiling, 0)
+        self.assertEqual(parse({**base, "baseline": 5, "ceiling": 3}, "w").ceiling, 3)
+        for baseline, ceiling, needle in ((3, 4, "exceeds baseline"), (-1, -1, "must be >= 0"), (0, -1, "must be >= 0")):
+            with self.subTest((baseline, ceiling)):
+                with self.assertRaises(deps_check.PolicyError) as ctx:
+                    parse({**base, "baseline": baseline, "ceiling": ceiling}, "w")
+                self.assertIn(needle, str(ctx.exception))
+        self.assertEqual(parse({**base, "baseline": 1, "ceiling": 1, "ruled_by": "  someone  "}, "w").ruled_by, "someone")
+        for bad in ({"baseline": True, "ceiling": 1}, {"baseline": 1, "ceiling": True}, {"baseline": 1, "ceiling": 1, "privileged": "false"}, {"baseline": 1, "ceiling": 1, "note": 5}):
+            with self.assertRaises(deps_check.PolicyError):
+                parse({**base, **bad}, "w")
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            parse({**base, "baseline": 1, "ceiling": 1, "x": 1}, "w")
+        self.assertIn("unknown key", str(ctx.exception))
+        with self.assertRaises(deps_check.PolicyError):
+            parse({**base, "baseline": 1, "ceiling": 1, "package": "p\x00q"}, "w")
+        with self.assertRaises(deps_check.PolicyError):
+            parse({**base, "baseline": 1, "ceiling": 1, "features": ["a\nb"]}, "w")
+        for key in ("id", "root"):
+            with self.assertRaises(deps_check.PolicyError):
+                parse({**base, key: "x\ty", "baseline": 1, "ceiling": 1}, "w")
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class TargetBudget(unittest.TestCase):
+    def test_sw_59_the_largest_target_decides_the_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="deps-gate-tb-") as tmp:
+            fx = Fixture(Path(tmp))
+            with (fx.app_manifest).open("a") as fh:
+                fh.write('\n[target.\'cfg(target_os = "macos")\'.dependencies]\nomega = "1"\n')
+            fx.foundation.append(entry("omega", "1.0.0", ["runtime"], features=[]))
+            fx.write_rulings()
+            fx.lock()
+            # Linux counts 3, macOS counts 4. A ceiling of 3 holds on Linux only.
+            budgets = fx.policy / "budgets.toml"
+            budgets.write_text(re.sub(r"baseline = \d+", "baseline = 4", budgets.read_text()))
+            rc, findings, out = fx.check("strict")
+            per = json.loads(out)["roots"][0]["artifacts"]["app"]
+            self.assertEqual(per["per_target"], {
+                "x86_64-unknown-linux-gnu": 3, "aarch64-unknown-linux-gnu": 3, "aarch64-apple-darwin": 4, "x86_64-apple-darwin": 4,
+            })
+            self.assertEqual(per["max"], 4)
+            self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+            self.assertEqual(codes(findings), {"budget-exceeded"}, out)
+            self.assertTrue(any("on aarch64-apple-darwin" in f["message"] or "on x86_64-apple-darwin" in f["message"] for f in findings), out)
+            budgets.write_text(re.sub(r"ceiling = \d+", "ceiling = 4", budgets.read_text()))
+            self.assertEqual(fx.check("strict")[0], deps_check.EXIT_OK)
+
+
+class ClosureUnits(unittest.TestCase):
+    """The small rules inside the checker, one by one, with no cargo."""
+
+    def test_sw_60_a_native_ruling_matches_by_glob_and_by_version_list(self) -> None:
+        rule = lambda name, versions=None: deps_check.NativeRule(name=name, reason="r", versions=versions)
+        match = deps_check._native_match
+        self.assertIsNotNone(match([rule("zlib*")], "zlibish-sys", "2.0.0"))  # a glob
+        self.assertIsNone(match([rule("zlib*")], "other", "1.0.0"))
+        self.assertIsNotNone(match([rule("ring", ["0.17.14"])], "ring", "0.17.14"))
+        self.assertIsNone(match([rule("ring", ["0.17.14"])], "ring", "0.17.15"))  # another version is not ruled
+        self.assertIsNone(match([rule("ring", [])], "ring", "0.17.14"))  # an empty list rules nothing
+        self.assertIsNotNone(match([rule("ring")], "ring", "9.9.9"))  # no list: every version
+        self.assertIsNone(match([rule("ring")], "ringo", "1.0.0"))
+        self.assertEqual(match([rule("*"), rule("a")], "a", "1").name, "*")  # the first rule that matches
+        # Names are case-sensitive, as crate names are on the registry.
+        self.assertIsNone(match([rule("Ring")], "ring", "1"))
+        self.assertIsNone(match([rule("ring")], "RING", "1"))
+        self.assertIsNone(match([rule("ZLIB*")], "zlibish-sys", "1"))
+        self.assertIsNotNone(match([rule("Ring")], "Ring", "1"))
+
+    def test_sw_61_native_detection_by_name_links_build_dependencies_and_files(self) -> None:
+        policy = _bare_policy()
+        policy.native_detect_build_deps = ["cc", "cmake"]
+        policy.native_source_extensions = [".c", ".S", ".a"]
+        detect = deps_check._detect_native
+        for name in ("zlib-sys", "zlib_sys"):
+            info = deps_check.CrateInfo(name, "1.0.0", None, None)
+            detect(policy, info, None, False)
+            self.assertEqual(info.native_reasons, ["*-sys name"], name)
+        info = deps_check.CrateInfo("zlib", "1.0.0", None, None)
+        detect(policy, info, None, False)
+        self.assertEqual(info.native_reasons, [])
+        src = deps_check.CrateSource({"package": {"links": "z"}}, False, ["src/lib.rs", "x/a.c", "x/b.S", "lib/p.a"], True)
+        detect(policy, info, src, False)
+        self.assertEqual(info.native_reasons, ["links = 'z'"])
+        detect(policy, info, src, True)
+        self.assertEqual(info.native_reasons, ["links = 'z'", "3 C/asm/prebuilt file(s), e.g. x/a.c"])
+        only_last = deps_check.CrateSource({}, False, ["lib/p.a"], True)
+        detect(policy, info, only_last, True)
+        self.assertEqual(info.native_reasons, ["1 C/asm/prebuilt file(s), e.g. lib/p.a"])
+        info.build_dep_names = {"cmake", "serde"}
+        detect(policy, info, None, False)
+        self.assertEqual(info.native_reasons, ["build-dependency on cmake"])
+        policy.native_source_extensions = []
+        detect(policy, info, only_last, True)  # nothing to scan for: nothing found
+        self.assertEqual(info.native_reasons, ["build-dependency on cmake"])
+
+    def test_sw_62_a_crates_declared_build_dependencies_are_every_spelling_of_them(self) -> None:
+        deps = deps_check._manifest_build_deps
+        self.assertEqual(deps({"build-dependencies": {"cc": "1"}}), {"cc"})
+        self.assertEqual(deps({"build_dependencies": {"cmake": "1"}}), {"cmake"})
+        self.assertEqual(deps({"build-dependencies": {"x": {"package": "cc", "version": "1"}}}), {"cc"})  # renamed
+        self.assertEqual(deps({"build-dependencies": {"cc": {"version": "1", "optional": True}}}), set())
+        self.assertEqual(deps({"build-dependencies": {"cc": {"version": "1", "optional": False}}}), {"cc"})
+        self.assertEqual(deps({"target": {"cfg(windows)": {"build-dependencies": {"cc": "1"}}}}), {"cc"})
+        self.assertEqual(deps({"target": {"cfg(unix)": {"build_dependencies": {"cmake": "1"}}, "x": 5}}), {"cmake"})
+        self.assertEqual(deps({"target": 5, "build-dependencies": []}), set())
+        self.assertEqual(deps({"dependencies": {"cc": "1"}}), set())
+
+    def test_sw_63_a_build_script_is_found_by_attribute_by_name_and_is_switched_off_by_false(self) -> None:
+        has = deps_check._has_build_script
+        self.assertFalse(has({"package": {}}, ["src/lib.rs"], ""))
+        self.assertTrue(has({"package": {}}, ["src/lib.rs", "build.rs"], ""))
+        self.assertTrue(has({"package": {"build": "custom/build_main.rs"}}, [], ""))
+        self.assertFalse(has({"package": {"build": False}}, ["build.rs"], ""))
+        self.assertTrue(has({"package": {"build": True}}, ["build.rs"], ""))
+        self.assertFalse(has({}, [], ""))
+
+    def test_sw_64_scopes_follow_build_proc_macro_and_dev_edges_down_the_tree(self) -> None:
+        text = "\n".join(
+            [
+                "app v0.1.0 (/r/crates/app)|",
+                "├── alpha v1.0.0|",
+                "│   [build-dependencies]",
+                "│   └── bd v1.0.0|",
+                "│       ├── bdchild v1.0.0|",
+                "│       │   └── bdgrand v1.0.0|",
+                "│       └── bdmacro v1.0.0 (proc-macro)|",
+                "│           └── bdmacchild v1.0.0|",
+                "├── plain v1.0.0|",
+                "└── macro-a v1.0.0 (proc-macro)|",
+                "    ├── macchild v1.0.0|",
+                "    │   └── macgrand v1.0.0|",
+                "    └── macpath v1.0.0 (/r/crates/macpath)|",
+                "[dev-dependencies]",
+                "└── devonly v1.0.0|",
+                "    └── devchild v1.0.0|",
+                "        └── devgrand v1.0.0|",
+            ]
+        )
+        scope = {n.name: n.scope for n in deps_check.parse_tree(_new_tree(text))}
+        self.assertEqual(
+            scope,
+            {
+                "app": "runtime", "alpha": "runtime", "bd": "build", "bdchild": "build", "bdgrand": "build",
+                "bdmacro": "proc-macro", "bdmacchild": "build", "plain": "runtime", "macro-a": "proc-macro",
+                "macchild": "build", "macgrand": "build", "macpath": "build", "devonly": "dev", "devchild": "dev", "devgrand": "dev",
+            },
+        )
+        edge = {n.name: n.edge for n in deps_check.parse_tree(_new_tree(text))}
+        self.assertEqual((edge["alpha"], edge["bd"], edge["bdchild"], edge["devonly"], edge["app"]), ("normal", "build", "normal", "dev", "root"))
+
+    def test_sw_65_every_table_a_dependency_can_be_written_in_is_scanned(self) -> None:
+        doc = {
+            "dependencies": {"a": "1"}, "dev-dependencies": {"b": "1"}, "build-dependencies": {"c": "1"},
+            "workspace": {"dependencies": {"d": "1"}}, "target": {"cfg(unix)": {"dependencies": {"e": "1"}, "build-dependencies": {"f": "1"}, "dev-dependencies": {"g": "1"}}, "x": 5},
+        }
+        self.assertEqual(
+            [(t, sorted(v)) for t, v in deps_check._dep_tables(doc)],
+            [("dependencies", ["a"]), ("dev-dependencies", ["b"]), ("build-dependencies", ["c"]), ("workspace.dependencies", ["d"]),
+             ("target.cfg(unix).dependencies", ["e"]), ("target.cfg(unix).dev-dependencies", ["g"]), ("target.cfg(unix).build-dependencies", ["f"])],
+        )
+        self.assertEqual(list(deps_check._dep_tables({"workspace": 5, "dependencies": 5, "target": None})), [])
+
+    def test_sw_65b_the_lock_entry_used_is_the_crates_io_one_and_otherwise_the_first(self) -> None:
+        pick = deps_check._pick_lock
+        git_a = deps_check.LockPkg("x", "1.0.0", "git+https://example.invalid/a.git#1", None)
+        git_b = deps_check.LockPkg("x", "1.0.0", "git+https://example.invalid/b.git#2", None)
+        reg = deps_check.LockPkg("x", "1.0.0", "registry+https://github.com/rust-lang/crates.io-index", "a" * 64)
+        sparse = deps_check.LockPkg("x", "1.0.0", "sparse+https://index.crates.io/", "b" * 64)
+        self.assertIsNone(pick([]))
+        self.assertIs(pick([git_a, git_b]), git_a)
+        self.assertIs(pick([git_b, git_a]), git_b)
+        self.assertIs(pick([git_a, reg, git_b]), reg)
+        self.assertIs(pick([git_a, git_b, sparse]), sparse)
+        self.assertIs(pick([reg, sparse]), reg)
+        self.assertIs(pick([sparse, reg]), sparse)
+        self.assertIs(pick([git_a]), git_a)
+
+    def test_sw_66_a_resolved_crate_from_git_or_a_foreign_registry_is_a_finding_by_its_source(self) -> None:
+        policy = _bare_policy()
+        root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
+        for source, code in (
+            ("git+https://example.invalid/x.git#abc", "source-git"),
+            ("registry+https://example.invalid/index", "source-registry"),
+            ("sparse+https://example.invalid/index/", "source-registry"),
+        ):
+            found: list = []
+            info = deps_check.CrateInfo("x", "1.0.0", source, "c" * 64)
+            deps_check._check_crate(policy, root, info, found, TODAY_DATE)
+            self.assertEqual([f.code for f in found if f.code.startswith("source")], [code], source)
+        for source in (None, "registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/"):
+            found = []
+            deps_check._check_crate(policy, root, deps_check.CrateInfo("x", "1.0.0", source, "c" * 64), found, TODAY_DATE)
+            self.assertEqual([f.code for f in found if f.code.startswith("source")], [], source)
+        self.assertEqual(deps_check.CRATES_IO_SOURCES, {"registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/"})
+        self.assertEqual(deps_check.CRATES_IO_INDEX, "https://github.com/rust-lang/crates.io-index")
+
+    def test_sw_67_a_ruled_and_denied_crate_is_only_denied_and_an_unruled_native_crate_is_unruled(self) -> None:
+        policy = _bare_policy()
+        policy.foundation[("zz-sys", "1.0.0")] = deps_check.FoundationEntry("zz-sys", "1.0.0", "c" * 64, ["runtime"], False, [], "r", "o")
+        policy.native_deny = [deps_check.NativeRule("zz-sys", "no")]
+        root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
+
+        def run(deny: bool, allow: bool) -> set[str]:
+            policy.native_deny = [deps_check.NativeRule("zz-sys", "no")] if deny else []
+            policy.native_allow = [deps_check.NativeRule("zz-sys", "ok", forbid_build_dependencies=["cc"], forbid_features=["f"])] if allow else []
+            info = deps_check.CrateInfo("zz-sys", "1.0.0", None, "c" * 64, scopes={"runtime"}, features={"f"}, build_dep_names={"cc"})
+            info.native_reasons = ["*-sys name"]
+            out: list = []
+            deps_check._check_crate(policy, root, info, out, TODAY_DATE)
+            return {f.code for f in out}
+
+        self.assertEqual(run(deny=True, allow=False), {"native-denied"})
+        self.assertEqual(run(deny=True, allow=True), {"native-denied"})
+        self.assertEqual(run(deny=False, allow=False), {"native-unruled"})
+        self.assertEqual(run(deny=False, allow=True), {"native-forbidden-build-dep", "native-forbidden-feature"})
+
+    def test_sw_68_a_native_toml_ruling_needs_a_reason_and_only_an_allow_ruling_may_forbid_things(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="native-") as tmp:
+            pol = Path(tmp) / "policy"
+            shutil.copytree(REPO_ROOT / "policy", pol)
+            native = pol / "native.toml"
+            for label, text in {
+                "blank reason": 'schema = 1\n[[allow]]\nname = "x"\nreason = "   "\n',
+                "blank deny reason": 'schema = 1\n[[deny]]\nname = "x"\nreason = "   "\n',
+                "deny with forbid_features": 'schema = 1\n[[deny]]\nname = "x"\nreason = "r"\nforbid_features = ["f"]\n',
+                "deny with forbid_build_dependencies": 'schema = 1\n[[deny]]\nname = "x"\nreason = "r"\nforbid_build_dependencies = ["cc"]\n',
+            }.items():
+                with self.subTest(label):
+                    native.write_text(text)
+                    with self.assertRaises(deps_check.PolicyError):
+                        deps_check.load_policy(pol)
+            native.write_text('schema = 1\n[[allow]]\nname = "x"\nreason = "r"\nforbid_features = ["f"]\n[[deny]]\nname = "y"\nreason = "r"\n')
+            policy = deps_check.load_policy(pol)
+            self.assertEqual(policy.native_allow[0].forbid_features, ["f"])
+            self.assertEqual(policy.native_deny[0].forbid_features, [])
+            self.assertEqual(policy.native_deny[0].forbid_build_dependencies, [])
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class ClosureFixtures(unittest.TestCase):
+    """Cases that need a real fixture repository: the static scan of manifests and config, scopes, features, native code."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-gate-cf-")
+        self.fx = Fixture(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_check(self) -> tuple[int, list[dict], str]:
+        self.fx.write_rulings()
+        return self.fx.check("strict")
+
+    def set_budget(self, n: int) -> None:
+        budgets = self.fx.policy / "budgets.toml"
+        budgets.write_text(re.sub(r"(baseline|ceiling) = \d+", lambda m: f"{m.group(1)} = {n}", budgets.read_text()))
+
+    # -- the static scan of every manifest (DEP-5, DEP-1) ----------------------------------------------------------------
+
+    TABLES = {
+        "dependencies": "[dependencies]",
+        "dev-dependencies": "[dev-dependencies]",
+        "build-dependencies": "[build-dependencies]",
+        "workspace.dependencies": "[workspace.dependencies]",
+        "target.cfg(unix).dependencies": "[target.'cfg(unix)'.dependencies]",
+        "target.cfg(unix).build-dependencies": "[target.'cfg(unix)'.build-dependencies]",
+    }
+
+    def test_sw_70_a_git_or_registry_source_is_found_in_every_kind_of_dependency_table(self) -> None:
+        for label, header in self.TABLES.items():
+            with self.subTest(label):
+                shutil.rmtree(self.fx.repo / "extra", ignore_errors=True)
+                write(
+                    self.fx.repo / "extra" / "Cargo.toml",
+                    f'[package]\nname = "extra"\nversion = "0.1.0"\n\n{header}\n'
+                    'g = { git = "https://example.invalid/g.git" }\nr = { version = "1", registry = "private" }\n'
+                    'i = { version = "1", registry-index = "https://example.invalid/index" }\n',
+                )
+                rc, findings, out = self.run_check()
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                msgs = [f["message"] for f in findings if f["code"] in ("source-git", "source-registry")]
+                self.assertTrue(any(f"[{label}] g: git dependency" in m for m in msgs), msgs)
+                self.assertTrue(any(f"[{label}] r: registry 'private'" in m for m in msgs), msgs)
+                self.assertTrue(any(f"[{label}] i: registry 'https://example.invalid/index'" in m for m in msgs), msgs)
+
+    def test_sw_71_a_git_key_is_a_git_dependency_even_next_to_a_path_and_a_version_string_is_never_misread(self) -> None:
+        write(
+            self.fx.repo / "extra" / "Cargo.toml",
+            '[package]\nname = "extra"\nversion = "0.1.0"\n\n[dependencies]\n'
+            'both = { git = "https://example.invalid/b.git", path = "../crates/app" }\n'
+            'oddly-git = "git"\noddly-path = "path"\noddly-registry = "registry-index"\n',
+        )
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(sorted(f["code"] for f in findings if f["code"].startswith("source")), ["source-git"], out)
+        self.assertNotIn("oddly", out)
+
+    def test_sw_72_a_path_dependency_in_any_manifest_must_be_a_first_party_member(self) -> None:
+        write(self.fx.repo / "extra" / "Cargo.toml", '[package]\nname = "extra"\nversion = "0.1.0"\n\n[dependencies]\ninside = { path = "../stray" }\noutside = { path = "../../outside" }\nmember = { path = "../crates/app" }\n')
+        write(self.fx.repo / "stray" / "Cargo.toml", '[package]\nname = "stray"\nversion = "0.1.0"\n')
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        by_code = {}
+        for f in findings:
+            by_code.setdefault(f["code"], []).append(f["message"])
+        self.assertTrue(any("[dependencies] inside: path crate at stray is not on the CODEOWNERS-protected first-party list" in m for m in by_code["path-not-first-party"]), by_code)
+        self.assertTrue(any("[dependencies] outside: path dependency" in m and "is outside the repository" in m for m in by_code["path-outside-repo"]), by_code)
+        self.assertEqual(len(by_code["path-not-first-party"]), 1)  # the member is fine
+
+    def test_sw_73_a_path_crate_in_the_resolved_graph_is_checked_where_it_resolves_too(self) -> None:
+        write(self.fx.repo / "vendored" / "libfoo" / "Cargo.toml", '[package]\nname = "libfoo"\nversion = "0.1.0"\nedition = "2021"\n')
+        write(self.fx.repo / "vendored" / "libfoo" / "src" / "lib.rs", "// vendored\n")
+        self.fx.app_deps["libfoo"] = '{ path = "../../vendored/libfoo" }'
+        self.fx.write_app()
+        self.fx.lock()
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertTrue(any(f["message"].startswith("resolved package libfoo: path crate at vendored/libfoo") for f in findings), out)
+
+    def test_sw_73b_a_directory_whose_name_has_a_blank_in_it_is_not_the_first_party_member_it_looks_like(self) -> None:
+        # A real directory `crates/foo ` is not `crates/foo`, and CODEOWNERS for `crates/foo` does not cover it either, so a
+        # path dependency on it is vendored third-party code, whatever blank (space or tab) trails or leads its name.
+        self.fx.first_party.append(("foo", "crates/foo"))
+        self.fx.write_policy()
+        names = {"crates/foo": True, "crates/foo ": False, "crates/foo\t": False, "crates/ foo": False, "crates/foo\n": False}
+        deps = []
+        for i, (name, _ok) in enumerate(names.items()):
+            write(self.fx.repo / name / "Cargo.toml", f'[package]\nname = "m{i}"\nversion = "0.1.0"\n')
+            deps.append(f"m{i} = {{ path = {json.dumps('../' + name)} }}")
+        write(self.fx.repo / "extra" / "Cargo.toml", '[package]\nname = "extra"\nversion = "0.1.0"\n\n[dependencies]\n' + "\n".join(deps) + "\n")
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        refused = sorted(f["crate"] for f in findings if f["code"] == "path-not-first-party")
+        self.assertEqual(refused, sorted(n for n, ok in names.items() if not ok), out)
+        # A tab or a newline in a name is also refused as a name (it can split a `cargo tree` line); a blank is not.
+        self.assertEqual(codes(findings), {"path-not-first-party", "unsafe-path-name"}, out)
+        self.assertEqual(sorted(f["crate"] for f in findings if f["code"] == "unsafe-path-name"), sorted(["crates/foo\n", "crates/foo\t"]), out)
+        self.assertFalse(any(f["crate"] == "crates/foo" for f in findings), out)
+        # The member itself, alone, is accepted.
+        for name, ok in names.items():
+            if not ok:
+                shutil.rmtree(self.fx.repo / name)
+        write(self.fx.repo / "extra" / "Cargo.toml", '[package]\nname = "extra"\nversion = "0.1.0"\n\n[dependencies]\nm0 = { path = "../crates/foo" }\n')
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))
+
+    def test_sw_74_cargo_config_keys_each_fail_and_an_ordinary_config_does_not(self) -> None:
+        kinds = {
+            "source": '[source.crates-io]\nreplace-with = "m"\n[source.m]\nregistry = "sparse+https://m.example.invalid/"\n',
+            "patch": '[patch.crates-io]\nx = { path = "../x" }\n',
+            "registries": '[registries.mine]\nindex = "sparse+https://m.example.invalid/"\n',
+            "registry": '[registry]\ndefault = "mine"\n',
+            "paths": 'paths = ["../x"]\n',
+        }
+        self.assertEqual(sorted(kinds), sorted(deps_check.FORBIDDEN_CONFIG_KEYS))
+        for name in ("config.toml", "config"):
+            for key, text in kinds.items():
+                with self.subTest(f"{name} {key}"):
+                    shutil.rmtree(self.fx.repo / ".cargo", ignore_errors=True)
+                    write(self.fx.repo / ".cargo" / name, text)
+                    rc, findings, out = self.run_check()
+                    self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                    msgs = [f["message"] for f in findings if f["code"] == "cargo-config"]
+                    self.assertEqual(len(msgs), 1, out)
+                    self.assertTrue(msgs[0].startswith(f".cargo/{name}: "), msgs)
+                    self.assertIn("source replacement" if key == "source" else f"[{key}]", msgs[0])
+        shutil.rmtree(self.fx.repo / ".cargo")
+        write(self.fx.repo / ".cargo" / "config.toml", "[build]\njobs = 1\n[term]\ncolor = 'never'\n")
+        self.assertEqual(self.run_check()[0], deps_check.EXIT_OK)
+        # Only a .cargo directory's config counts: a file with that name elsewhere is not cargo's.
+        write(self.fx.repo / "docs" / "config.toml", kinds["source"])
+        write(self.fx.repo / "docs" / "config", kinds["patch"])
+        self.assertEqual(self.run_check()[0], deps_check.EXIT_OK)
+        # A config that cannot be read is a finding, not a pass.
+        write(self.fx.repo / ".cargo" / "config.toml", "this is [not toml\n")
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertTrue(any(f["code"] == "cargo-config" and "unreadable" in f["message"] for f in findings), out)
+
+    def test_sw_75_build_output_and_vcs_directories_are_not_scanned_and_symlinks_are_not_followed(self) -> None:
+        bad = '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\ng = { git = "https://example.invalid/g.git" }\n'
+        subprocess.run(["git", "init", "-q", str(self.fx.repo)], check=True)  # a `.git` that is not a repository is a finding
+        for skipped in (".git", "target", "node_modules"):
+            write(self.fx.repo / skipped / "Cargo.toml", bad)
+            write(self.fx.repo / skipped / "deep" / "Cargo.lock", "this is [not toml\n")
+            write(self.fx.repo / skipped / ".cargo" / "config.toml", '[source.x]\nregistry = "x"\n')
+        self.assertEqual(self.run_check()[0], deps_check.EXIT_OK)
+        # A directory symlink is not walked (and a symlinked guarded name is its own finding, tested elsewhere).
+        write(self.fx.base / "elsewhere" / "inner" / "Cargo.toml", bad)
+        (self.fx.repo / "linked").symlink_to(self.fx.base / "elsewhere", target_is_directory=True)
+        rc, findings, out = self.run_check()
+        self.assertEqual((rc, findings), (deps_check.EXIT_OK, []), out)
+        # A symlinked config.toml is reported wherever it is; a `config` symlink only inside .cargo.
+        write(self.fx.base / "elsewhere" / "c.toml", "[build]\n")
+        (self.fx.repo / "docs").mkdir()
+        (self.fx.repo / "docs" / "config.toml").symlink_to(self.fx.base / "elsewhere" / "c.toml")
+        (self.fx.repo / "docs" / "config").symlink_to(self.fx.base / "elsewhere" / "c.toml")
+        self.assertEqual(self.run_check()[0], deps_check.EXIT_OK)
+        (self.fx.repo / ".cargo").mkdir()
+        (self.fx.repo / ".cargo" / "config").symlink_to(self.fx.base / "elsewhere" / "c.toml")
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual([f["message"].split(":")[0] for f in findings if f["code"] == "symlink"], [".cargo/config"], out)
+        (self.fx.repo / ".cargo" / "config").unlink()
+        (self.fx.repo / ".cargo" / "config.toml").symlink_to(self.fx.base / "elsewhere" / "c.toml")
+        rc, findings, out = self.run_check()
+        self.assertEqual([f["message"].split(":")[0] for f in findings if f["code"] == "symlink"], [".cargo/config.toml"], out)
+        # A file that is a symlink is never read through by the scan (a symlinked manifest holding a git dependency).
+        (self.fx.repo / ".cargo" / "config.toml").unlink()
+        write(self.fx.base / "elsewhere" / "m.toml", bad)
+        (self.fx.repo / "sub").mkdir()
+        (self.fx.repo / "sub" / "Cargo.toml").symlink_to(self.fx.base / "elsewhere" / "m.toml")
+        rc, findings, out = self.run_check()
+        self.assertEqual(sorted(codes(findings)), ["symlink"], out)
+
+    # -- scopes (DEP-1, DEP-6) ----------------------------------------------------------------------------------------------
+
+    def test_sw_76_a_crate_listed_for_the_wrong_scope_is_scope_unlisted_whichever_scope_it_is_used_in(self) -> None:
+        def relist(name: str, ver: str, scopes: list[str], **kw) -> None:
+            self.fx.foundation = [e for e in self.fx.foundation if f'name = "{name}"' not in e]
+            self.fx.foundation.append(entry(name, ver, scopes, **kw))
+
+        for name, ver, listed, used in (
+            ("devonly", "1.0.0", ["runtime"], "dev"),
+            ("macro-a", "1.0.0", ["runtime"], "proc-macro"),
+            ("alpha", "1.0.0", ["build"], "runtime"),
+        ):
+            with self.subTest(name):
+                self.fx.foundation = list(CONTROL_FOUNDATION)
+                relist(name, ver, listed, features=[])
+                rc, findings, out = self.run_check()
+                self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+                self.assertEqual(codes(findings), {"scope-unlisted"}, out)
+                self.assertTrue(any(f"used in {used} scope" in f["message"] for f in findings), out)
+
+    def test_sw_77_the_dependencies_of_a_build_dependency_are_build_scope_crates(self) -> None:
+        # buildy's own build script is a build dependency; gamma is below it only when `omega` is added as its build dep.
+        self.fx.app_build["buildy"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        self.fx.foundation.append(entry("buildy", "1.0.0", ["build"], build_script=True, features=[]))
+        self.set_budget(4)
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))
+        # Another workspace member that is not an artifact: only the workspace closure sees its build dependency.
+        write(self.fx.repo / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["crates/app", "crates/tool"]\n')
+        write(
+            self.fx.repo / "crates" / "tool" / "Cargo.toml",
+            '[package]\nname = "tool"\nversion = "0.1.0"\nedition = "2021"\n[build-dependencies]\nomega = "1"\n',
+        )
+        write(self.fx.repo / "crates" / "tool" / "src" / "lib.rs", "//\n")
+        write(self.fx.repo / "crates" / "tool" / "build.rs", "fn main() {}\n")
+        self.fx.first_party.append(("tool", "crates/tool"))
+        self.fx.lock()
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertTrue(any(f["code"] == "unlisted" and "omega@1.0.0 (build scope)" in f["message"] for f in findings), out)
+
+    def test_sw_78_a_build_script_a_listing_exception_or_manifest_names_is_declared_by_either(self) -> None:
+        self.fx.app_build["buildy"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        self.set_budget(4)
+        # Not listed: the exception declares build_script and nothing else does.
+        exc = (
+            '[[exception]]\nname = "buildy"\nversion = "1.0.0"\nchecksum = "{ck}"\nroot = "fixture"\nartifacts = ["app"]\n'
+            'scopes = ["build"]\nbuild_script = {bs}\nallowed_features = []\nreason = "fixture"\nruled_by = "test"\nexpires = ' + FUTURE
+        )
+        self.fx.exceptions = [exc.format(ck=pkgsum("buildy", "1.0.0"), bs="true")]
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))
+        self.fx.exceptions = [exc.format(ck=pkgsum("buildy", "1.0.0"), bs="false")]
+        rc, findings, out = self.run_check()
+        self.assertEqual(codes(findings), {"build-script-unlisted"}, out)
+        # Listed with the flag, and an exception without it: the listing declares it.
+        self.fx.foundation.append(entry("buildy", "1.0.0", ["build"], build_script=True, features=[]))
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))
+
+    # -- privileged features (DEP-1/DEP-7) ----------------------------------------------------------------------------------
+
+    def sighook_app(self, extra_target: str = "", features: str = '"channel"', artifact_feature: str = "") -> None:
+        # sighook is the one vendored crate with features; `extended-siginfo-raw` pulls in its optional `cc` build dependency.
+        text = (
+            '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
+            'alpha = "1"\nmacro-a = "1"\n'
+            f'sighook = {{ version = "0.3.18", default-features = false, features = [{features}] }}\n{extra_target}\n'
+            '[features]\ndefault = []\nextra = ["sighook/extended-siginfo-raw"]\n'
+        )
+        write(self.fx.app_manifest, text)
+        self.fx.lock()
+
+    def test_sw_79_features_an_artifact_enables_on_any_target_must_each_be_allowed(self) -> None:
+        # `extended-siginfo-raw` is switched on for Linux targets only, so the last target measured does not carry it.
+        self.sighook_app('[target.\'cfg(target_os = "linux")\'.dependencies]\nsighook = { version = "0.3.18", default-features = false, features = ["extended-siginfo-raw"] }\n')
+        self.fx.foundation.append(entry("sighook", "0.3.18", ["runtime"], build_script=True, features=["channel"]))
+        self.fx.foundation = [e for e in self.fx.foundation if 'name = "cc"' not in e] + [entry("cc", "1.0.0", ["build"], features=[])]
+        self.fx.native_allow = ['[[allow]]\nname = "sighook"\nversions = ["0.3.18"]\nreason = "fixture ruling"']
+        self.set_budget(5)
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"features-unlisted"}, out)
+        self.assertTrue(any("['extended-siginfo-raw']" in f["message"] for f in findings), out)
+        # Allowing exactly what is enabled passes; allowing more than is enabled passes too (a subset check, not equality).
+        for allowed in (["channel", "extended-siginfo-raw"], ["channel", "extended-siginfo-raw", "unused"]):
+            self.fx.foundation = [e for e in self.fx.foundation if 'name = "sighook"' not in e] + [entry("sighook", "0.3.18", ["runtime"], build_script=True, features=allowed)]
+            self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []), allowed)
+
+    def test_sw_80_an_exception_and_a_listing_for_one_crate_use_the_listings_features(self) -> None:
+        self.sighook_app()
+        self.fx.foundation.append(entry("sighook", "0.3.18", ["runtime"], build_script=True, features=["channel"]))
+        exc = (
+            '[[exception]]\nname = "sighook"\nversion = "0.3.18"\nchecksum = "{ck}"\nroot = "fixture"\nartifacts = ["app"]\n'
+            'scopes = ["runtime"]\nbuild_script = true\nallowed_features = []\nreason = "fixture"\nruled_by = "test"\nexpires = ' + FUTURE
+        )
+        self.fx.exceptions = [exc.format(ck=pkgsum("sighook", "0.3.18"))]
+        self.set_budget(4)
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))
+
+    def test_sw_81_a_forbidden_feature_only_an_artifact_feature_turns_on_is_still_forbidden(self) -> None:
+        # The workspace closure (default features) has no `extended-siginfo-raw`; the artifact's own `-F extra` does.
+        self.sighook_app()
+        self.fx.foundation.append(entry("sighook", "0.3.18", ["runtime"], build_script=True))
+        self.fx.native_allow = ['[[allow]]\nname = "sighook"\nversions = ["0.3.18"]\nforbid_features = ["extended-siginfo-raw"]\nreason = "fixture no-C rule"']
+        write(
+            self.fx.policy / "budgets.toml",
+            'schema = 1\n[[artifact]]\nid = "app"\nroot = "fixture"\npackage = "app"\nfeatures = ["extra"]\nprivileged = false\nbaseline = 5\nceiling = 5\n',
+        )
+        self.fx.foundation = [e for e in self.fx.foundation if 'name = "cc"' not in e] + [entry("cc", "1.0.0", ["build"], features=[])]
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"native-forbidden-feature"}, out)
+
+    # -- native code that only shows in what a crate ships or declares (DEP-2 T3) --------------------------------------------
+
+    def test_sw_82_shipped_native_files_are_found_only_when_asked_and_by_every_listed_extension(self) -> None:
+        self.fx.app_deps["prebuilt"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        self.fx.foundation.append(entry("prebuilt", "1.0.0", ["runtime"], features=[]))
+        self.set_budget(4)
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))  # no flag: not looked for
+        self.fx.extra_args = ["--scan-native-sources"]
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"native-unruled"}, out)
+        self.assertTrue(any("1 C/asm/prebuilt file(s), e.g. lib/prebuilt.a" in f["message"] for f in findings), out)
+        self.fx.native_allow = ['[[allow]]\nname = "prebuilt"\nversions = ["1.0.0"]\nreason = "fixture ruling"']
+        self.assertEqual(self.run_check()[:2], (deps_check.EXIT_OK, []))
+
+    def test_sw_83_a_build_dependency_on_cc_that_only_another_platform_uses_still_makes_a_crate_native(self) -> None:
+        self.fx.app_deps["winnative"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        self.fx.foundation.append(entry("winnative", "1.0.0", ["runtime"], build_script=True, features=[]))
+        self.set_budget(4)
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"native-unruled"}, out)
+        self.assertTrue(any("build-dependency on cc" in f["message"] for f in findings), out)
+
+    def test_sw_84_a_ruled_and_denied_native_crate_shows_only_the_denial(self) -> None:
+        self.fx.app_deps["zlibish-sys"] = '"1"'
+        self.fx.write_app()
+        self.fx.lock()
+        self.set_budget(5)
+        self.fx.native_deny = ['[[deny]]\nname = "zlibish-sys"\nreason = "fixture ban"']
+        self.fx.native_allow = ['[[allow]]\nname = "zlibish-sys"\nforbid_build_dependencies = ["cc"]\nreason = "fixture ruling"']
+        rc, findings, out = self.run_check()
+        self.assertEqual(rc, deps_check.EXIT_VIOLATIONS, out)
+        self.assertEqual(codes(findings), {"native-denied"}, out)
+        self.fx.native_deny = []
+        rc, findings, out = self.run_check()
+        self.assertEqual(codes(findings), {"native-forbidden-build-dep"}, out)
+        self.fx.native_allow = []
+        rc, findings, out = self.run_check()
+        self.assertEqual(codes(findings), {"native-unruled"}, out)
+
+
+class PolicyFiles(unittest.TestCase):
+    """Every way a policy file can be malformed is a policy error (exit 2), and each valid edge is accepted."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-policy-files-")
+        self.pol = Path(self._tmp.name) / "policy"
+        self.pol.mkdir()
+        # The smallest valid registry: one root and nothing else. Each case replaces one file.
+        self.good = {"roots.toml": "schema = 1\n" + self.ROOT}
+        for name in ("budgets.toml", "foundation.toml", "exceptions.toml", "skip.toml", "native.toml"):
+            self.good[name] = "schema = 1\n"
+        for fname, body in self.good.items():
+            (self.pol / fname).write_text(body)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def load(self, name: str, text: str):
+        for fname, body in self.good.items():
+            (self.pol / fname).write_text(body)
+        (self.pol / "first_party.toml").unlink(missing_ok=True)
+        (self.pol / name).write_text(text)
+        return deps_check.load_policy(self.pol)
+
+    def refused(self, name: str, text: str, needle: str) -> None:
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            self.load(name, text)
+        self.assertIn(needle, str(ctx.exception), text)
+
+    ROOT = f'[[root]]\nid = "a"\nrepo = "o/a"\ntargets = {TARGETS_TOML}\nfirst_party = []\n'
+
+    def test_sw_100_roots_and_budgets(self) -> None:
+        for text, needle in (
+            ("schema = 1\n", "no roots"),
+            ("schema = 1\n[root]\n", "array of tables"),
+            ("schema = 1\nroot = []\n", "no roots"),
+            ("schema = 1\nx = 1\n" + self.ROOT, "unknown key"),
+            ("schema = 1\n" + self.ROOT + self.ROOT, "duplicate root id"),
+            ("schema = 1\n" + self.ROOT.replace("first_party = []\n", ""), "missing required key 'first_party'"),
+            ("schema = 1\n" + self.ROOT.replace("first_party = []", "first_party = [1]"), "must be a table"),
+            ("schema = 1\n" + self.ROOT.replace("first_party = []", 'first_party = [{ name = "x", path = "y", z = 1 }]'), "unknown key"),
+            ("schema = 1\n" + self.ROOT.replace("first_party = []", 'first_party = [{ name = "x" }]'), "missing required key 'path'"),
+            ("schema = 1\n" + self.ROOT.replace('repo = "o/a"', 'repo = "o/a"\nx = 1'), "unknown key"),
+            ("schema = 2\n" + self.ROOT, "schema = 1"),
+            ("this is [not toml", "TOMLDecodeError"),
+        ):
+            with self.subTest(text[:50]):
+                self.refused("roots.toml", text, needle)
+        ok = self.load("roots.toml", "schema = 1\n" + self.ROOT.replace("first_party = []", 'first_party = [{ name = "x", path = "\\\\a\\\\b\\\\" }]'))
+        self.assertEqual(ok.roots["a"].first_party, {"a/b": "x"})  # backslashes and outer slashes are normalised
+        self.assertEqual(self.load("roots.toml", "schema = 1\n" + self.ROOT.replace("first_party = []", 'first_party = [{ name = "x", path = "/" }]')).roots["a"].first_party, {".": "x"})
+        one_root = "schema = 1\n" + self.ROOT
+        art = '[[artifact]]\nid = "x"\nroot = "{root}"\npackage = "p"\nbaseline = 3\nceiling = 3\n'
+        for text, needle in (
+            ("schema = 1\n" + art.format(root="a") * 2, "duplicate artifact id"),
+            ("schema = 1\n" + art.format(root="nope"), "unknown root"),
+            ("schema = 1\n" + art.format(root="a").replace("baseline = 3\nceiling = 3", "baseline = 3\nceiling = 4"), "exceeds baseline"),
+        ):
+            with self.subTest(needle):
+                self.refused("budgets.toml", text, needle)
+
+    def test_sw_101_foundation_entries(self) -> None:
+        e = lambda **kw: "schema = 1\n[[crate]]\n" + "\n".join(
+            f"{k} = {json.dumps(v)}" for k, v in {"name": "a", "version": "1.0.0", "checksum": "a" * 64, "scopes": ["runtime"], "reason": "r", "owner": "o", **kw}.items() if v is not None
+        ) + "\n"
+        self.assertEqual(len(self.load("foundation.toml", e()).foundation), 1)
+        self.assertEqual(self.load("foundation.toml", e(allowed_features=["a"])).foundation[("a", "1.0.0")].allowed_features, ["a"])
+        for label, text, needle in (
+            ("duplicate", e() + e()[len("schema = 1\n"):], "duplicate entry"),
+            ("unknown top-level key", "schema = 1\nx = 1\n", "unknown key"),
+            ("63 hex", e(checksum="a" * 63), "64 lowercase hex"),
+            ("65 hex", e(checksum="a" * 65), "64 lowercase hex"),
+            ("upper hex", e(checksum="A" * 64), "64 lowercase hex"),
+            ("no checksum", e(checksum=None), "64 lowercase hex"),
+            ("empty scopes", e(scopes=[]), "non-empty subset"),
+            ("unknown scope", e(scopes=["runtime", "test"]), "non-empty subset"),
+            ("scopes as a string", e(scopes="runtime"), "list of strings"),
+            ("build_script as a string", e(build_script="yes"), "must be a boolean"),
+            ("allowed_features as a string", e(allowed_features="a"), "list of strings"),
+            ("unknown key", e(x=1), "unknown key"),
+            ("no owner", e(owner=None), "missing required key 'owner'"),
+            ("no reason", e(reason=None), "missing required key 'reason'"),
+            ("version a number", e(version=1), "must be str"),
+        ):
+            with self.subTest(label):
+                self.refused("foundation.toml", text, needle)
+
+    def test_sw_102_exceptions_and_patch_exceptions(self) -> None:
+        x = lambda **kw: "schema = 1\n[[exception]]\n" + "\n".join(
+            f"{k} = {v}" for k, v in {
+                "name": '"a"', "version": '"1.0.0"', "checksum": f'"{"a" * 64}"', "root": '"a"', "artifacts": '["app"]',
+                "scopes": '["runtime"]', "reason": '"r"', "ruled_by": '"t"', "expires": "2027-01-01", **kw,
+            }.items() if v is not None
+        ) + "\n"
+        self.assertEqual(len(self.load("exceptions.toml", x()).exceptions), 1)
+        self.assertEqual(self.load("exceptions.toml", x(expires='"2027-01-01"')).exceptions[0].expires, __import__("datetime").date(2027, 1, 1))
+        for label, text, needle in (
+            ("blank reason", x(reason='"   "'), "reason must not be empty"),
+            ("unknown root", x(root='"zz"'), "unknown root"),
+            ("no artifacts", x(artifacts="[]"), "per artifact"),
+            ("unknown key", x(x="1"), "unknown key"),
+            ("bad date text", x(expires='"2027-01-01xyz"'), "ISO date"),
+            ("datetime", x(expires="2027-01-01T00:00:00Z"), "ISO date"),
+            ("no date", x(expires=None), "missing required key 'expires'"),
+            ("no ruling", x(ruled_by=None), "missing required key 'ruled_by'"),
+            ("not an array of tables", "schema = 1\nexception = 5\n", "array of tables"),
+            ("unknown top key", "schema = 1\nx = 1\n", "unknown key"),
+        ):
+            with self.subTest(label):
+                self.refused("exceptions.toml", text, needle)
+        p = lambda **kw: "schema = 1\n[[patch]]\n" + "\n".join(
+            f"{k} = {v}" for k, v in {"root": '"a"', "manifest": '"Cargo.toml"', "package": '"p"', "reason": '"r"', "ruled_by": '"t"', "expires": "2027-01-01", **kw}.items()
+        ) + "\n"
+        self.assertEqual(self.load("exceptions.toml", p(manifest='"\\\\crates\\\\app\\\\Cargo.toml"')).patches[0].manifest, "crates/app/Cargo.toml")
+        for label, text, needle in (("blank reason", p(reason='"  "'), "reason must not be empty"), ("unknown key", p(x="1"), "unknown key")):
+            with self.subTest("patch " + label):
+                self.refused("exceptions.toml", text, needle)
+
+    def test_sw_103_native_and_skip_files(self) -> None:
+        for label, text, needle in (
+            ("native unknown top key", "schema = 1\nx = 1\n", "unknown key"),
+            ("native unknown detect key", 'schema = 1\n[detect]\nx = []\n', "unknown key"),
+            ("native versions not a list", 'schema = 1\n[[allow]]\nname = "x"\nreason = "r"\nversions = "1"\n', "list of strings"),
+            ("native allow unknown key", 'schema = 1\n[[allow]]\nname = "x"\nreason = "r"\nx = 1\n', "unknown key"),
+            ("native no name", 'schema = 1\n[[allow]]\nreason = "r"\n', "missing required key 'name'"),
+        ):
+            with self.subTest(label):
+                self.refused("native.toml", text, needle)
+        sk = lambda **kw: "schema = 1\n[[skip]]\n" + "\n".join(
+            f"{k} = {v}" for k, v in {"name": '"g"', "version": '"1.0.0"', "root": '"a"', "reason": '"r"', "expires": "2027-01-01", **kw}.items()
+        ) + "\n"
+        self.assertEqual(self.load("skip.toml", sk()).skips[0].expires.isoformat(), "2027-01-01")
+        for label, text, needle in (
+            ("unknown root", sk(root='"zz"'), "unknown root"),
+            ("blank reason", sk(reason='"  "'), "reason must not be empty"),
+            ("unknown key", sk(x="1"), "unknown key"),
+            ("bad date", sk(expires='"soon"'), "ISO date"),
+            ("datetime", sk(expires="2027-01-01T00:00:00Z"), "ISO date"),
+            ("date with a tail", sk(expires='"2027-01-01xyz"'), "ISO date"),
+        ):
+            with self.subTest("skip " + label):
+                self.refused("skip.toml", text, needle)
+
+    def test_sw_104_small_validators_have_exact_edges(self) -> None:
+        self.assertEqual(deps_check._checksum("f" * 64, "w"), "f" * 64)
+        for bad in ("f" * 63, "f" * 65, "F" * 64, "g" * 64, ("f" * 64) + "\n", 5, None):
+            with self.assertRaises(deps_check.PolicyError):
+                deps_check._checksum(bad, "w")
+        self.assertEqual(deps_check._scopes({"scopes": ["dev", "build"]}, "w"), ["dev", "build"])
+        for bad in ([], ["x"], ["runtime", "x"]):
+            with self.assertRaises(deps_check.PolicyError):
+                deps_check._scopes({"scopes": bad}, "w")
+        self.assertEqual(deps_check._str_list({}, "k", "w", default=["d"]), ["d"])
+        default = ["d"]
+        self.assertIsNot(deps_check._str_list({}, "k", "w", default=default), default)
+        with self.assertRaises(deps_check.PolicyError):
+            deps_check._str_list({}, "k", "w")
+        with self.assertRaises(deps_check.PolicyError):
+            deps_check._str_list({"k": "a"}, "k", "w")
+        with self.assertRaises(deps_check.PolicyError):
+            deps_check._str_list({"k": ["a", 1]}, "k", "w")
+        self.assertEqual(deps_check._opt_str({}, "k", "w", "dflt"), "dflt")
+        with self.assertRaises(deps_check.PolicyError):
+            deps_check._opt_str({"k": 5}, "k", "w")
+        with self.assertRaises(deps_check.PolicyError):
+            deps_check._req({"k": "x"}, "k", int, "w")
+        with self.assertRaises(deps_check.PolicyError):
+            deps_check._req({"k": True}, "k", int, "w")
+        self.assertIs(deps_check._req({"k": True}, "k", bool, "w"), True)
+        self.assertIs(deps_check._bool({}, "k", "w", True), True)
+        for bad in ("false", 0, 1, None):
+            with self.assertRaises(deps_check.PolicyError):
+                deps_check._bool({"k": bad}, "k", "w")
+        D = __import__("datetime")
+        self.assertEqual(deps_check._date("2027-01-31", "w"), D.date(2027, 1, 31))
+        self.assertEqual(deps_check._date(D.date(2027, 1, 31), "w"), D.date(2027, 1, 31))
+        for bad in ("2027-01-31xyz", "2027-13-01", "", 5, D.datetime(2027, 1, 31), "2027-01-31T00:00:00"):
+            with self.assertRaises(deps_check.PolicyError):
+                deps_check._date(bad, "w")
+        for ok in ("a b", "a\x7fb", "é", 5, None):
+            deps_check._no_control(ok, "w")
+        for bad in ("a\x00b", "a\x1fb", "a\nb", "a\tb"):
+            with self.assertRaises(deps_check.PolicyError):
+                deps_check._no_control(bad, "w")
+        with self.assertRaises(deps_check.PolicyError):
+            deps_check._only({"a": 1, "b": 2}, {"a"}, "w")
+        deps_check._only({"a": 1}, {"a", "b"}, "w")
+        self.assertEqual(deps_check._tables({}, "t", "w"), [])
+        for bad in ({"t": {}}, {"t": {"x": 1}}, {"t": [1]}, {"t": "x"}, {"t": [{}, 1]}):
+            with self.assertRaises(deps_check.PolicyError):
+                deps_check._tables(bad, "t", "w")
+        self.assertEqual(deps_check._norm_rel("\\a\\b\\"), "a/b")
+        self.assertEqual(deps_check._norm_rel("  a/b/  "), "a/b")
+        self.assertEqual(deps_check._norm_rel("/"), ".")
+        self.assertEqual(deps_check._norm_rel(""), ".")
+
+    def test_sw_105_a_checked_in_date_is_read_in_utc_and_the_environment_can_pin_it(self) -> None:
+        D = __import__("datetime")
+        self.assertEqual(deps_check._today("2027-02-03"), D.date(2027, 2, 3))
+        with unittest.mock.patch.dict(os.environ, {"DEPS_CHECK_TODAY": "2026-05-06"}):
+            self.assertEqual(deps_check._today(None), D.date(2026, 5, 6))
+            self.assertEqual(deps_check._today("2027-02-03"), D.date(2027, 2, 3))  # the flag wins
+        env = {k: v for k, v in os.environ.items() if k != "DEPS_CHECK_TODAY"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(deps_check._today(None), D.datetime.now(D.timezone.utc).date())
+
+    def test_sw_106_a_dangling_first_party_list_is_not_the_same_as_no_list(self) -> None:
+        self.assertEqual(self.load("native.toml", "schema = 1\n").first_party_crates, {})
+        (self.pol / "first_party.toml").symlink_to(Path(self._tmp.name) / "nowhere.toml")
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol)
+        self.assertIn("policy file missing", str(ctx.exception))
+
+    def test_sw_107_first_party_names_have_exact_limits_and_one_spelling_per_crate(self) -> None:
+        def fp(*names, repo="private"):
+            return first_party_toml(list(names), repo=repo)
+
+        for name in ("a" * 64, "a" + "-" * 62 + "b", "a_b-c9", "a", "ab", "a9", "a-9"):
+            self.assertEqual(set(self.load("first_party.toml", fp(name)).first_party_crates), {name})
+        for name in ("a" * 65, "a" + "-" * 63, "a-", "a_", "ab-", "9a", "-a", "A", "a*", "a?b", "a b", "a.b", "", "a\n", "é"):
+            with self.subTest(name):
+                self.refused("first_party.toml", fp(name), "exact crate name")
+        self.refused("first_party.toml", fp("a-b", "a_b"), "same crate name")
+        self.refused("first_party.toml", fp("a_b", "a-b"), "same crate name")
+        self.refused("first_party.toml", fp("a", "a"), "duplicate crate")
+        self.refused("first_party.toml", fp("a-b", "a-b"), "duplicate crate")
+        for repo in ("o/r", "o.x/r-y_z.git", "private"):
+            self.assertEqual(self.load("first_party.toml", fp("a", repo=repo)).first_party_crates["a"].repo, repo)
+        for repo in ("", "o", "/r", "o/", "o/r/s", ".o/r", "o/.r", "o r/x", "Private/", "o/r\n"):
+            with self.subTest(repo):
+                self.refused("first_party.toml", fp("a", repo=repo), "plain <owner>/<name> slug")
+        self.refused("first_party.toml", fp("a").replace(TEAM, "github:slash-builder:crate"), "owner_team must be")
+        self.refused("first_party.toml", fp("a").replace(TEAM, TEAM + "x"), "owner_team must be")
+        self.refused("first_party.toml", fp("a") + "x = 1\n", "unknown key")  # inside the last entry
+        self.refused("first_party.toml", fp("a").replace("schema = 1\n", "schema = 1\nx = 1\n", 1), "unknown key")  # top level
+        self.refused("first_party.toml", fp("a").replace('repo = "private"\n', 'repo = "private"\nx = 1\n'), "unknown key")
+
+    def test_sw_108_the_owner_allowlist_takes_exact_lowercase_logins_of_the_right_length_and_shape(self) -> None:
+        def teams(*extra):
+            return first_party_toml(["a"], teams=(TEAM, *extra))
+
+        for ok in ("github:o:t", "github:" + "a" * 39 + ":t", "github:o:" + "t" * 64, "github:o-x:t_c-d", "github:0:0"):
+            with self.subTest(ok):
+                self.assertIn(ok, self.load("first_party.toml", teams(ok)).first_party_owners.teams)
+        for bad in (
+            "gitlab:o:t", "github:O:t", "github:o:T", "GITHUB:o:t", "github:o", "github::t", "github:o:t:x", "github:-o:t",
+            "github:o:-t", "github:o:_t", "github:" + "a" * 40 + ":t", "github:o:" + "t" * 65, "github:o:t ", "github:o: t",
+            "github:o:t*", "github:*:t", "", "x",
+        ):
+            with self.subTest(bad):
+                self.refused("first_party.toml", teams(bad), "must be one exact lowercase team login")
+        for ok in ("a", "a-b", "a" * 39, "0a", "a--b"):
+            with self.subTest(ok):
+                self.assertIn(ok, self.load("first_party.toml", first_party_toml(["a"], users=(ok,))).first_party_owners.users)
+        for bad in ("A", "-a", "a-", "a b", "", "a*", "a" * 40, "a_b", "a\n", " a"):
+            with self.subTest(bad):
+                self.refused("first_party.toml", first_party_toml(["a"], users=(bad,)), "must be one exact lowercase user login")
+        self.refused("first_party.toml", first_party_toml(["a"], users=("a", "a")), "duplicate user login")
+        self.refused("first_party.toml", first_party_toml(["a"], teams=(TEAM, TEAM)), "duplicate team login")
+        self.refused("first_party.toml", first_party_toml(["a"], allowlist=False), "missing")
+        self.refused("first_party.toml", first_party_toml(["a"], allowlist=False).replace("schema = 1\n", 'schema = 1\nallowed_owner_teams = ["%s"]\n' % TEAM), "allowed_owner_users: missing")
+        self.refused("first_party.toml", first_party_toml(["a"]).replace(f'allowed_owner_teams = ["{TEAM}"]', f'allowed_owner_teams = "{TEAM}"'), "must be a list")
+        self.refused("first_party.toml", first_party_toml(["a"]).replace(f'allowed_owner_teams = ["{TEAM}"]', "allowed_owner_teams = [1]"), "must be a list")
+        self.refused("first_party.toml", first_party_toml(["a"], teams=("github:o:t",)), "is not in allowed_owner_teams")
+        self.refused("first_party.toml", first_party_toml(["a"]).replace("schema = 1\n", "schema = 1\nx = 1\n", 1), "unknown key")
+        self.assertEqual(self.load("first_party.toml", first_party_toml(["a"])).first_party_owners.users, (USER,))
+        self.assertEqual(self.load("first_party.toml", first_party_toml(["a"], users=())).first_party_owners.users, ())
+
+    def test_sw_109_the_native_detect_lists_come_from_the_file_and_fall_back_to_the_defaults(self) -> None:
+        both = 'schema = 1\n[detect]\nbuild_dependencies = ["only-this"]\nsource_extensions = [".z"]\n'
+        policy = self.load("native.toml", both)
+        self.assertEqual((policy.native_detect_build_deps, policy.native_source_extensions), (["only-this"], [".z"]))
+        policy = self.load("native.toml", "schema = 1\n")
+        self.assertEqual((policy.native_detect_build_deps, policy.native_source_extensions), (list(deps_check.DEFAULT_NATIVE_BUILD_DEPS), []))
+        policy = self.load("native.toml", 'schema = 1\n[detect]\nbuild_dependencies = []\n')
+        self.assertEqual(policy.native_detect_build_deps, [])
+
+
+def _crate_tarball(path: Path, name: str, ver: str, files: dict[str, str]) -> str:
+    import io
+    import tarfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as tf:
+        for rel, text in {"Cargo.toml": f'[package]\nname = "{name}"\nversion = "{ver}"\n', **files}.items():
+            data = text.encode()
+            info = tarfile.TarInfo(f"{name}-{ver}/{rel}")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class SourceReading(unittest.TestCase):
+    """How a registry crate's source is found and verified against the Cargo.lock checksum (DEP-1), without cargo."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-source-")
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def vendored(self, name="c", ver="1.0.0", package_in_json=True, json_text=None, checksum="a" * 64) -> Path:
+        d = self.base / "vendor" / f"{name}-{ver}"
+        write(d / "Cargo.toml", f'[package]\nname = "{name}"\nversion = "{ver}"\nbuild = "build.rs"\n')
+        write(d / "build.rs", "fn main() {}\n")
+        write(d / "src" / "lib.rs", "//\n")
+        if json_text is not None:
+            (d / ".cargo-checksum.json").write_text(json_text)
+        elif package_in_json:
+            (d / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": checksum}))
+        return self.base / "vendor"
+
+    def test_sw_110_a_vendored_crate_is_verified_by_the_package_checksum_in_its_own_json(self) -> None:
+        read = deps_check.read_crate_source
+        v = self.vendored()
+        src = read("c", "1.0.0", "a" * 64, v)
+        self.assertTrue(src.verified_checksum)
+        self.assertTrue(src.has_build_script)
+        self.assertEqual(src.files, [".cargo-checksum.json", "Cargo.toml", "build.rs", "src/lib.rs"])
+        self.assertFalse(read("c", "1.0.0", "b" * 64, v).verified_checksum)  # a different checksum
+        self.assertFalse(read("c", "1.0.0", None, v).verified_checksum)  # the lock has none
+        self.assertIsNone(read("c", "2.0.0", "a" * 64, v))  # not there at that version
+        self.assertIsNone(read("zz", "1.0.0", "a" * 64, v))
+        # Without the json, or with a json that names no package, the checksum is not verified, even if the lock has none.
+        (v / "c-1.0.0" / ".cargo-checksum.json").write_text(json.dumps({"files": {}}))
+        self.assertFalse(read("c", "1.0.0", None, v).verified_checksum)
+        self.assertFalse(read("c", "1.0.0", "a" * 64, v).verified_checksum)
+        (v / "c-1.0.0" / ".cargo-checksum.json").unlink()
+        self.assertFalse(read("c", "1.0.0", "a" * 64, v).verified_checksum)
+        self.assertFalse(read("c", "1.0.0", None, v).verified_checksum)
+        for junk in ("not json", "[]", '"x"', '{"package": 5}'):
+            (v / "c-1.0.0" / ".cargo-checksum.json").write_text(junk)
+            self.assertFalse(read("c", "1.0.0", "a" * 64, v).verified_checksum, junk)
+        # A manifest that cannot be read is an unverifiable crate, not a missing one and not a good one.
+        (v / "c-1.0.0" / "Cargo.toml").write_text("this is [not toml\n")
+        unreadable = read("c", "1.0.0", "a" * 64, v)
+        self.assertEqual((unreadable.manifest, unreadable.verified_checksum, unreadable.files), ({}, False, []))
+
+    def test_sw_110b_a_stale_versioned_vendor_directory_is_skipped_for_the_unversioned_one(self) -> None:
+        read = deps_check.read_crate_source
+        v = self.base / "vendor"
+        # `foo-1.0.1/` holds an older manifest (1.0.0): it is not foo 1.0.1 and must not be read as it. `foo/` is.
+        write(v / "foo-1.0.1" / "Cargo.toml", '[package]\nname = "foo"\nversion = "1.0.0"\n')
+        (v / "foo-1.0.1" / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": "a" * 64}))
+        write(v / "foo" / "Cargo.toml", '[package]\nname = "foo"\nversion = "1.0.1"\nbuild = "build.rs"\n')
+        write(v / "foo" / "build.rs", "fn main() {}\n")
+        (v / "foo" / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": "b" * 64}))
+        src = read("foo", "1.0.1", "b" * 64, v)
+        self.assertEqual(src.manifest["package"]["version"], "1.0.1")
+        self.assertTrue(src.verified_checksum)
+        self.assertTrue(src.has_build_script)
+        self.assertIn("build.rs", src.files)
+        self.assertFalse(read("foo", "1.0.1", "a" * 64, v).verified_checksum)  # the stale directory's checksum is not used
+        # With only the stale directory there is nothing for 1.0.1; and a directory of the right version is used first.
+        shutil.rmtree(v / "foo")
+        self.assertIsNone(read("foo", "1.0.1", "a" * 64, v))
+        write(v / "foo-1.0.0" / "Cargo.toml", '[package]\nname = "foo"\nversion = "1.0.0"\n')
+        self.assertEqual(read("foo", "1.0.0", None, v).manifest["package"]["version"], "1.0.0")
+        write(v / "bar" / "Cargo.toml", '[package]\nname = "bar"\nversion = "2.0.0"\n')
+        self.assertIsNone(read("bar", "1.0.0", None, v))
+        write(v / "baz" / "Cargo.toml", "[package]\n")  # no version at all
+        self.assertIsNone(read("baz", "1.0.0", None, v))
+        write(v / "qux" / "Cargo.toml", "package = 5\n")
+        self.assertIsNone(read("qux", "1.0.0", None, v))
+
+    def test_sw_111_a_cached_crate_file_is_verified_by_its_own_sha256(self) -> None:
+        home = self.base / "cargo-home"
+        crate = home / "registry" / "cache" / "index-1" / "c-1.0.0.crate"
+        ck = _crate_tarball(crate, "c", "1.0.0", {"build.rs": "fn main() {}\n", "src/lib.rs": "//\n"})
+        with unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(home)}):
+            read = deps_check.read_crate_source
+            src = read("c", "1.0.0", ck, None)
+            self.assertTrue(src.verified_checksum)
+            self.assertTrue(src.has_build_script)
+            self.assertEqual(src.files, ["Cargo.toml", "build.rs", "src/lib.rs"])
+            self.assertEqual(src.manifest["package"]["name"], "c")
+            self.assertFalse(read("c", "1.0.0", "0" * 64, None).verified_checksum)
+            self.assertFalse(read("c", "1.0.0", None, None).verified_checksum)
+            self.assertIsNone(read("c", "2.0.0", ck, None))
+            crate.write_bytes(b"not a tarball")
+            broken = read("c", "1.0.0", ck, None)
+            self.assertEqual((broken.manifest, broken.verified_checksum), ({}, False))
+        with unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(self.base / "empty")}):
+            self.assertIsNone(deps_check.read_crate_source("c", "1.0.0", ck, None))
+
+    ROOT = f'[[root]]\nid = "r"\nrepo = "o/r"\ntargets = {TARGETS_TOML}\nfirst_party = [{{ name = "app", path = "crates/app" }}]\n'
+
+    def analyse(self, tree: str, lock: str, *, vendor: Path | None = None, cache: Path | None = None) -> set[str]:
+        repo = self.base / "repo"
+        write(repo / "Cargo.lock", lock)
+        write(repo / "Cargo.toml", "[workspace]\n")
+        write(repo / ".github" / "CODEOWNERS", "* @x\n")
+        write(repo / "crates" / "app" / "Cargo.toml", "x = 1\n")
+        pol = self.base / "policy"
+        for name in ("budgets", "foundation", "exceptions", "skip", "native"):
+            write(pol / f"{name}.toml", "schema = 1\n")
+        write(pol / "roots.toml", "schema = 1\n" + self.ROOT)
+        policy = deps_check.load_policy(pol)
+        text = tree.replace("{repo}", str(repo.resolve()))
+        with unittest.mock.patch.object(deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(_new_tree(text))):
+            with unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(cache or self.base / "no-cache")}):
+                res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE, vendor_dir=vendor)
+        self.found = res.findings
+        return {f.code for f in res.findings} - {"unlisted"}
+
+    LOCK = (
+        'version = 3\n\n[[package]]\nname = "c"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        'checksum = "{ck}"\n'
+    )
+    TREE = "app v0.1.0 ({repo}/crates/app)|\n└── c v1.0.0|\n"
+
+    def test_sw_112_a_crate_whose_source_cannot_be_read_or_checked_is_a_finding(self) -> None:
+        lock = self.LOCK.format(ck="a" * 64)
+        self.assertEqual(self.analyse(self.TREE, lock), {"source-unavailable"})
+        self.assertTrue(any(f.crate == "c@1.0.0" and "not in the offline cache" in f.message for f in self.found))
+        # Present and matching: nothing to say. Present with another checksum: a mismatch.
+        v = self.vendored()
+        self.assertEqual(self.analyse(self.TREE, lock, vendor=v), set())
+        self.assertEqual(self.analyse(self.TREE, self.LOCK.format(ck="b" * 64), vendor=v), {"checksum-mismatch"})
+        self.assertTrue(any("does not match the Cargo.lock checksum" in f.message for f in self.found))
+
+    def test_sw_113_a_crate_cargo_resolved_that_the_lock_does_not_have_is_a_finding(self) -> None:
+        codes_ = self.analyse("app v0.1.0 ({repo}/crates/app)|\n├── c v1.0.0|\n└── ghost v2.0.0|\n", self.LOCK.format(ck="a" * 64), vendor=self.vendored())
+        self.assertIn("lock-mismatch", codes_)
+        self.assertTrue(any(f.code == "lock-mismatch" and f.crate == "ghost@2.0.0" for f in self.found))
+        self.assertFalse(any(f.code == "lock-mismatch" and f.crate == "c@1.0.0" for f in self.found))
+        # A lock entry with no checksum and a crates.io source is the lock's own business, not a mismatch.
+        nock = self.LOCK.replace('checksum = "{ck}"\n', "")
+        self.assertNotIn("lock-mismatch", self.analyse(self.TREE, nock, vendor=self.vendored()))
+
+    def test_sw_114_a_crate_reached_from_two_sources_is_first_party_only_if_both_are(self) -> None:
+        pol = self.base / "policy"
+        lock = self.LOCK.format(ck="a" * 64).replace('"c"', '"fpc"')
+        tree = "app v0.1.0 ({repo}/crates/app)|\n├── fpc v1.0.0|\n└── other v1.0.0|\n    └── fpc v1.0.0 (git+https://example.invalid/fpc.git#abc)|\n"
+        self.analyse(tree, lock)  # lay the files down
+        write(pol / "first_party.toml", first_party_toml(["fpc"]))
+        policy = deps_check.load_policy(pol)
+        repo = self.base / "repo"
+        for order, text in (
+            ("good first", tree),
+            ("good last", "app v0.1.0 ({repo}/crates/app)|\n├── other v1.0.0|\n│   └── fpc v1.0.0 (git+https://example.invalid/fpc.git#abc)|\n└── fpc v1.0.0|\n"),
+        ):
+            with self.subTest(order), unittest.mock.patch.object(
+                deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(_new_tree(text.replace("{repo}", str(repo.resolve()))))
+            ), unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(self.base / "no-cache")}):
+                res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE)
+                self.assertFalse(res.crates[("fpc", "1.0.0")].first_party)
+                self.assertIn("first-party-source", {f.code for f in res.findings})
+
+    def test_sw_115_a_plain_path_crate_is_not_a_first_party_source_finding_unless_listed(self) -> None:
+        tree = "app v0.1.0 ({repo}/crates/app)|\n└── stray v0.1.0 ({repo}/stray)|\n"
+        self.assertEqual(self.analyse(tree, "version = 3\n"), {"path-not-first-party"})
+        pol = self.base / "policy"
+        write(pol / "first_party.toml", first_party_toml(["stray"]))
+        policy = deps_check.load_policy(pol)
+        repo = self.base / "repo"
+        with unittest.mock.patch.object(deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(_new_tree(tree.replace("{repo}", str(repo.resolve()))))):
+            res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE)
+        self.assertEqual({f.code for f in res.findings} - {"unlisted"}, {"path-not-first-party", "first-party-source"})
+
+
+class OverlayRules(unittest.TestCase):
+    """What an overlay may and may not say, without cargo: its files, its paths and its names are checked before anything runs."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-overlay-rules-")
+        self.base = Path(self._tmp.name)
+        self.pol = self.base / "policy"
+        shutil.copytree(REPO_ROOT / "policy", self.pol)
+        self.deps = self.base / "repo" / "deps"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def root(self, rid="ov", repo="ov/repo", manifest=None, extra="", fp="[]") -> str:
+        m = f"manifest = {json.dumps(manifest)}\n" if manifest is not None else ""
+        return f'[[root]]\nid = "{rid}"\nrepo = "{repo}"\n{m}targets = {TARGETS_TOML}\nfirst_party = {fp}\n{extra}'
+
+    def write_overlay(self, roots: str, budgets: str = "schema = 1\n", skip: str | None = None, extra_files: dict | None = None) -> Path:
+        shutil.rmtree(self.deps, ignore_errors=True)
+        write(self.deps / "roots.toml", "schema = 1\n" + roots)
+        write(self.deps / "budgets.toml", budgets)
+        if skip is not None:
+            write(self.deps / "skip.toml", skip)
+        for name, text in (extra_files or {}).items():
+            write(self.deps / name, text)
+        return self.deps
+
+    def load(self, **kw):
+        return deps_check.load_policy(self.pol, [self.write_overlay(**kw)])
+
+    def refused(self, needle: str, **kw) -> None:
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            self.load(**kw)
+        self.assertIn(needle, str(ctx.exception))
+
+    def test_sw_120_an_overlay_may_carry_none_of_the_rulings_and_each_is_refused_on_its_own(self) -> None:
+        for name in ("foundation.toml", "exceptions.toml", "native.toml", "first_party.toml"):
+            with self.subTest(name):
+                self.refused(f"carries {name}", roots=self.root(), extra_files={name: "schema = 1\n"})
+        # A dangling symlink named like a ruling is carried too.
+        self.write_overlay(self.root())
+        (self.deps / "native.toml").symlink_to(self.base / "nowhere")
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol, [self.deps])
+        self.assertIn("carries native.toml", str(ctx.exception))
+        self.assertEqual(self.load(roots=self.root()).overlays[0].roots, ["ov"])
+
+    def test_sw_121_an_overlay_directory_must_be_a_real_directory_called_deps(self) -> None:
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol, [self.base / "missing" / "deps"])
+        self.assertIn("not a directory", str(ctx.exception))
+        for wrong in ("Deps", "DEPS", "dep", "deps2"):
+            with self.subTest(wrong):
+                d = self.base / "other" / wrong
+                write(d / "roots.toml", "schema = 1\n" + self.root())
+                write(d / "budgets.toml", "schema = 1\n")
+                with self.assertRaises(deps_check.PolicyError) as ctx:
+                    deps_check.load_policy(self.pol, [d])
+                self.assertIn("must be a repository's deps/ directory", str(ctx.exception))
+
+    def test_sw_122_optional_and_required_overlay_files_may_not_be_symlinks(self) -> None:
+        self.write_overlay(self.root(), skip="schema = 1\n")
+        for name in ("roots.toml", "budgets.toml", "skip.toml"):
+            with self.subTest(name):
+                self.write_overlay(self.root(), skip="schema = 1\n")
+                real = self.base / f"real-{name}"
+                shutil.move(self.deps / name, real)
+                (self.deps / name).symlink_to(real)
+                with self.assertRaises(deps_check.PolicyError) as ctx:
+                    deps_check.load_policy(self.pol, [self.deps])
+                self.assertIn(f"{name} is a symlink", str(ctx.exception))
+
+    def test_sw_123_paths_in_an_overlay_stay_inside_its_own_repository(self) -> None:
+        for key, val in (("manifest", "../x/Cargo.toml"), ("lock", "/abs/Cargo.lock"), ("manifest", "C:/x"), ("lock", "c:/x"), ("manifest", "a\\..\\b"), ("lock", "a/../b")):
+            with self.subTest((key, val)):
+                self.refused("relative path inside the overlay's own repository", roots=self.root(extra=f"{key} = {json.dumps(val)}\n"))
+        self.refused("must be a string", roots=self.root(extra="lock = 5\n"))
+        self.refused("must be a string", roots=self.root(manifest="x").replace('manifest = "x"', "manifest = 5"))
+        self.refused("must be a relative path", roots=self.root(fp='[{ name = "x", path = "../y" }]'))
+        self.refused("must be a relative path", roots=self.root(fp='[{ name = "x", path = "/y" }]'))
+        self.refused("must be a relative path", roots=self.root(fp='[{ name = "ok", path = "a" }, { name = "x", path = "../y" }]'))
+        self.refused("missing required key 'path'", roots=self.root(fp='[{ name = "x" }]'))
+        self.load(roots=self.root(fp='[{ name = "x", path = "crates/x" }]', extra='lock = "sub/Cargo.lock"\n'))
+
+    def test_sw_124_own_repo_paths_have_exact_character_edges(self) -> None:
+        check = deps_check._own_repo_path
+        for ok in ("a b/Cargo.toml", "a.b/c", "x", "a..b/c", "é/c", "a/./b"):
+            check(ok, "w")
+        for bad in ("", "  ", "a\x1fb", "a\x00b", "a\tb", "a\nb", "/a", "\\a", "c:/x", "c:x", "Z:\\x", "a/../b", "..", "a\\..\\b", "../a", 5, None):
+            with self.subTest(repr(bad)):
+                with self.assertRaises(deps_check.PolicyError):
+                    check(bad, "w")
+        check("  a/b  ", "w")  # surrounding blanks are stripped before the checks
+
+    def test_sw_125_repository_slugs_and_keys(self) -> None:
+        slug = deps_check._REPO_SLUG_RE
+        for ok in ("o/r", "O.x/r_y-z", "a1/b2.git", "0/0"):
+            self.assertIsNotNone(slug.fullmatch(ok), ok)
+        for bad in ("", "o", "o/", "/r", ".o/r", "-o/r", "o/.r", "o/-r", "o//r", "o/r/s", "o/r\n", "o r/x", "o/r x"):
+            self.assertIsNone(slug.fullmatch(bad), bad)
+        self.assertEqual(deps_check._repo_key("Owner/Repo.GIT"), "owner/repo")
+        self.assertEqual(deps_check._repo_key("o/r.git.git"), "o/r.git")
+        self.assertEqual(deps_check._manifest_key(" A\\B\\..\\C/Cargo.toml "), "a/c/cargo.toml")
+        self.assertEqual(deps_check._manifest_key("./Cargo.toml"), "cargo.toml")
+
+    def test_sw_126_one_workspace_is_one_root_whatever_its_spelling_but_two_repositories_may_share_a_manifest_name(self) -> None:
+        two = lambda a, b: self.root("one", *a) + "\n" + self.root("two", *b)
+        # Two different repositories, same manifest path: two workspaces.
+        self.assertEqual(self.load(roots=two(("ov/a", "Cargo.toml"), ("ov/b", "Cargo.toml"))).overlays[0].roots, ["one", "two"])
+        # The same repository, a different workspace: fine.
+        self.load(roots=two(("ov/a", "Cargo.toml"), ("ov/a", "app/Cargo.toml")))
+        for label, b in {
+            "same spelling": ("ov/a", "Cargo.toml"),
+            "case of the repository": ("OV/A", "Cargo.toml"),
+            ".git suffix": ("ov/a.git", "Cargo.toml"),
+            "case of the manifest": ("ov/a", "CARGO.TOML"),
+            "dot segment": ("ov/a", "./Cargo.toml"),
+            "leading blank": ("ov/a", " Cargo.toml"),
+            "trailing blank": ("ov/a", "Cargo.toml "),
+        }.items():
+            with self.subTest(label):
+                self.refused("one workspace is one root", roots=two(("ov/a", "Cargo.toml"), b))
+        # A backslash is the same separator as a slash.
+        self.refused("one workspace is one root", roots=two(("ov/a", "app/Cargo.toml"), ("ov/a", "app\\Cargo.toml")))
+
+    def test_sw_127_an_overlay_may_not_take_a_public_root_id_a_public_repository_or_its_own_id_twice(self) -> None:
+        public = next(iter(deps_check.load_policy(self.pol).roots.values()))
+        self.refused("public-registry root", roots=self.root(public.id, "ov/x"))
+        self.refused("already registered as root", roots=self.root("ov", public.repo))
+        self.refused("already registered as root", roots=self.root("ov", public.repo.upper() + ".git"))
+        self.refused("duplicate root id", roots=self.root("ov", "ov/a") + self.root("ov", "ov/b"))
+        self.refused("a plain <owner>/<name> slug", roots=self.root("ov", "ov"))
+        self.refused("a plain <owner>/<name> slug", roots=self.root("ov", "ov/r/s"))
+        self.refused("no roots", roots="")
+
+    def test_sw_128_overlay_budgets_and_skips_name_only_the_overlays_own_roots(self) -> None:
+        art = lambda root, aid="a": f'[[artifact]]\nid = "{aid}"\nroot = "{root}"\npackage = "p"\nbaseline = 3\nceiling = 3\n'
+        public = next(iter(deps_check.load_policy(self.pol).roots.values()))
+        public_art = next(iter(deps_check.load_policy(self.pol).artifacts)).id
+        self.assertEqual(self.load(roots=self.root(), budgets="schema = 1\n" + art("ov")).overlays[0].artifacts, ["a"])
+        self.refused("public-registry root", roots=self.root(), budgets="schema = 1\n" + art(public.id))
+        self.refused("unknown root", roots=self.root(), budgets="schema = 1\n" + art("zz"))
+        self.refused("duplicate artifact id", roots=self.root(), budgets="schema = 1\n" + art("ov", public_art))
+        self.refused("duplicate artifact id", roots=self.root(), budgets="schema = 1\n" + art("ov") + art("ov"))
+        sk = lambda root: f'schema = 1\n[[skip]]\nname = "g"\nversion = "1.0.0"\nroot = "{root}"\nreason = "r"\nexpires = 2027-01-01\n'
+        pol = self.load(roots=self.root(), skip=sk("ov"))
+        self.assertTrue(pol.skips[-1].overlay)
+        self.assertEqual(pol.skips[-1].root, "ov")
+        self.assertFalse(any(s.overlay for s in deps_check.load_policy(self.pol).skips))
+        self.refused("public-registry root", roots=self.root(), skip=sk(public.id))
+        self.refused("unknown root", roots=self.root(), skip=sk("zz"))
+        # Two overlays: the second may not reuse the first's artifact id, and may not claim its repository.
+        a = self.base / "a" / "deps"
+        b = self.base / "b" / "deps"
+        for d, rid, repo in ((a, "oa", "ov/a"), (b, "ob", "ov/b")):
+            write(d / "roots.toml", "schema = 1\n" + self.root(rid, repo))
+            write(d / "budgets.toml", "schema = 1\n" + art(rid))
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol, [a, b])
+        self.assertIn("duplicate artifact id", str(ctx.exception))
+        write(b / "budgets.toml", "schema = 1\n" + art("ob", "b"))
+        two = deps_check.load_policy(self.pol, [a, b])
+        self.assertEqual([o.roots for o in two.overlays], [["oa"], ["ob"]])
+        write(b / "roots.toml", "schema = 1\n" + self.root("ob", "OV/A"))
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol, [a, b])
+        self.assertIn("already registered as root 'oa'", str(ctx.exception))
+        self.assertEqual(sorted(two.roots), sorted(set(deps_check.load_policy(self.pol).roots) | {"oa", "ob"}))
+        self.assertEqual(two.overlays[0].dir, a.resolve())
+        self.assertEqual(two.roots["oa"].overlay_repo, a.resolve().parent)
+        self.assertEqual(two.roots["oa"].overlay_dir, a.resolve())
+        self.assertEqual(len(two.artifacts), len(deps_check.load_policy(self.pol).artifacts) + 2)
+
+    def test_sw_129_a_public_registry_never_names_an_overlay_root(self) -> None:
+        # The public files are validated against the public roots alone, with or without overlays loaded.
+        with_ov = self.write_overlay(self.root("ovx", "ov/x"))
+        pub = deps_check.load_policy(self.pol)
+        sk = self.pol / "skip.toml"
+        sk.write_text(sk.read_text() + '\n[[skip]]\nname = "g"\nversion = "1.0.0"\nroot = "ovx"\nreason = "r"\nexpires = 2027-01-01\n')
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol, [with_ov])
+        self.assertIn("unknown root 'ovx'", str(ctx.exception))
+        self.assertGreater(len(pub.roots), 0)
+
+    def test_sw_132_an_overlay_reached_through_a_symlink_or_a_dot_dot_is_the_directory_it_really_is(self) -> None:
+        # The overlay directory is resolved before anything is read or recorded, so a path that goes through a symlink, or
+        # through `..` after a symlink (which the shell and the file system read differently from a text-only cleanup), is
+        # the real directory. The test builds its own links, so it does not depend on where the temporary directory lives.
+        real = (self.base / "real-repo").resolve()
+        write(real / "deps" / "roots.toml", "schema = 1\n" + self.root())
+        write(real / "deps" / "budgets.toml", "schema = 1\n")
+        (real / "inner").mkdir()
+        via = self.base / "via"
+        via.symlink_to(real, target_is_directory=True)
+        hop = self.base / "hop"
+        hop.symlink_to(real / "inner", target_is_directory=True)
+        for label, arg in {
+            "through a symlinked parent": via / "deps",
+            "through a symlink and then ..": self.base / "hop" / ".." / "deps",
+            "with a dot and a doubled slash": Path(f"{real}/./deps/../deps"),
+        }.items():
+            with self.subTest(label):
+                policy = deps_check.load_policy(self.pol, [arg])
+                ov = policy.overlays[0]
+                self.assertEqual(ov.dir, real / "deps")
+                self.assertEqual(ov.repo, real)
+                self.assertEqual(policy.roots["ov"].overlay_dir, real / "deps")
+                self.assertEqual(policy.roots["ov"].overlay_repo, real)
+        # A symlink that is the directory itself is still never read through.
+        link = self.base / "deps"
+        link.symlink_to(real / "deps", target_is_directory=True)
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.load_policy(self.pol, [link])
+        self.assertIn("symlinked overlay directory", str(ctx.exception))
+
+    def test_sw_130_generate_deny_never_writes_an_overlays_names_into_the_public_file(self) -> None:
+        ov = self.write_overlay(self.root())
+        public = deps_check.DEFAULT_DENY_PATH
+        before = public.read_bytes()
+        try:
+            for spelling in (str(public), str(public.parent / ".." / "deny" / "deny.toml"), str(public.parent / "." / "deny.toml")):
+                with self.subTest(spelling):
+                    proc = subprocess.run(
+                        [sys.executable, str(CHECKER), "--policy-dir", str(self.pol), "generate-deny", "--overlay", str(ov), "--output", spelling],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                    self.assertIn("must write elsewhere", proc.stderr)
+            # Anywhere else it is allowed, including a path that merely ends in deny.toml.
+            out = self.base / "elsewhere" / "deny.toml"
+            proc = subprocess.run(
+                [sys.executable, str(CHECKER), "--policy-dir", str(self.pol), "generate-deny", "--overlay", str(ov), "--output", str(out)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue(out.is_file())
+            # Without an overlay the public path is the default and is allowed (checked, never written, here).
+            proc = subprocess.run([sys.executable, str(CHECKER), "generate-deny", "--check"], capture_output=True, text=True, cwd=REPO_ROOT)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        finally:
+            if public.read_bytes() != before:
+                public.write_bytes(before)
+                self.fail("generate-deny with an overlay overwrote the public deny/deny.toml")
+
+    def test_sw_131_generate_deny_creates_the_output_directory_and_a_missing_file_is_drift(self) -> None:
+        out = self.base / "new" / "dir" / "deny.toml"
+        proc = subprocess.run([sys.executable, str(CHECKER), "--policy-dir", str(self.pol), "generate-deny", "--output", str(out)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(out.is_file())
+        gone = self.base / "gone" / "deny.toml"
+        proc = subprocess.run([sys.executable, str(CHECKER), "--policy-dir", str(self.pol), "generate-deny", "--output", str(gone), "--check"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+        self.assertFalse(gone.exists())
+
+
+class _Seq(dict):
+    """Answers for _OwnerApi that change from one request to the next: name -> a list, the last one repeats."""
+
+    def get(self, key, default=None):
+        seq = dict.get(self, key)
+        if seq is None:
+            return default
+        return seq.pop(0) if len(seq) > 1 else seq[0]
+
+
+class FirstPartyRetries(unittest.TestCase):
+    """The owner check's patience and limits, against a loopback server (the only network use, and not even that here)."""
+
+    def ask(self, answers, retries=2):
+        with _OwnerApi(_Seq(answers)) as api:
+            teams = deps_check._owner_teams(api.base, "crate-a", 5, retries, 0)
+            return teams, len(api.requests)
+
+    def test_sw_140_a_busy_or_failing_registry_is_retried_exactly_as_many_times_as_asked(self) -> None:
+        ok = (200, {"teams": [_team()]}, {})
+        for status in (429, 500, 502, 503, 599):
+            with self.subTest(status):
+                teams, n = self.ask({"crate-a": [(status, {}, {}), ok]}, retries=1)
+                self.assertEqual((len(teams), n), (1, 2))
+                with self.assertRaises(RuntimeError) as ctx:
+                    self.ask({"crate-a": [(status, {}, {}), ok]}, retries=0)
+                self.assertEqual(str(ctx.exception), f"HTTP {status}")
+        for status in (400, 401, 403, 410, 499):
+            with self.subTest(status):
+                with self.assertRaises(RuntimeError) as ctx:
+                    self.ask({"crate-a": [(status, {}, {}), ok]}, retries=3)  # a refusal is final: no second request
+                self.assertEqual(str(ctx.exception), f"HTTP {status}")
+        with _OwnerApi(_Seq({"crate-a": [(500, {}, {})] * 4})) as api:
+            with self.assertRaises(RuntimeError):
+                deps_check._owner_teams(api.base, "crate-a", 5, 2, 0)
+            self.assertEqual(len(api.requests), 3)  # one try and two retries
+        with self.assertRaises(RuntimeError) as ctx:
+            self.ask({}, retries=2)
+        self.assertEqual(str(ctx.exception), "not published on crates.io (HTTP 404)")
+
+    def test_sw_141_an_unreachable_registry_is_retried_and_then_fails(self) -> None:
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        base = f"http://127.0.0.1:{port}"
+        with self.assertRaises(RuntimeError) as ctx:
+            deps_check._owner_teams(base, "crate-a", 2, 1, 0)
+        self.assertRegex(str(ctx.exception), r"^unreachable \(")
+        # A connection that is dropped once and then answers is retried to success.
+        hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                hits.append(1)
+                if len(hits) == 1:
+                    self.connection.close()
+                    return
+                data = json.dumps({"teams": [_team()]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            self.assertEqual(len(deps_check._owner_teams(base, "crate-a", 5, 1, 0)), 1)
+            self.assertEqual(len(hits), 2)
+        finally:
+            server.shutdown()
+            server.server_close()
+            t.join()
+
+    def test_sw_142_an_answer_is_read_up_to_one_megabyte_and_no_further(self) -> None:
+        doc = json.dumps({"teams": [_team()]}).encode()
+        exactly = b" " * (1_000_000 - len(doc)) + doc
+        over = b" " * (1_000_001 - len(doc)) + doc
+        self.assertEqual((len(exactly), len(over)), (1_000_000, 1_000_001))
+        teams, _ = self.ask({"crate-a": [(200, exactly, {})]}, retries=0)
+        self.assertEqual(len(teams), 1)
+        with self.assertRaises(RuntimeError) as ctx:
+            self.ask({"crate-a": [(200, over, {})]}, retries=0)
+        self.assertEqual(str(ctx.exception), "answer larger than 1 MB")
+
+    def test_sw_143_a_hostile_answer_is_a_runtime_error_never_a_crash(self) -> None:
+        for label, body, needle in (
+            ("deeply nested", b"[" * 200_000 + b"]" * 200_000, "answer is not JSON"),
+            ("not json", b"{", "answer is not JSON"),
+            ("a list", b"[]", "answer has no 'teams' list"),
+            ("a string", b'"x"', "answer has no 'teams' list"),
+            ("no teams", b'{"users": []}', "answer has no 'teams' list"),
+            ("team items", b'{"teams": [1]}', "answer has no 'teams' list"),
+            ("teams a dict", b'{"teams": {}}', "answer has no 'teams' list"),
+        ):
+            with self.subTest(label):
+                with self.assertRaises(RuntimeError) as ctx:
+                    self.ask({"crate-a": [(200, body, {})]}, retries=0)
+                self.assertEqual(str(ctx.exception), needle)
+        teams, _ = self.ask({"crate-a": [(200, b'{"teams": []}', {})]}, retries=0)
+        self.assertEqual(teams, [])
+
+    def test_sw_144_the_api_base_and_the_options_have_exact_limits(self) -> None:
+        base = deps_check._api_base
+        for ok in ("https://crates.io/api/v1", "https://crates.io/api/v1/", "http://127.0.0.1:1234", "http://localhost", "http://[::1]:80"):
+            self.assertEqual(base(ok), ok.rstrip("/"))
+        for bad in (
+            "http://crates.io/api", "ftp://127.0.0.1", "http://127.0.0.2", "http://localhost.evil.example", "http://127.0.0.1.evil.example",
+            "https://u:p@crates.io", "https://u@crates.io", "https://crates.io/?x=1", "https://crates.io/#f", "https:///x", "crates.io", "",
+        ):
+            with self.subTest(bad):
+                with self.assertRaises(deps_check.PolicyError):
+                    base(bad)
+        with tempfile.TemporaryDirectory(prefix="fp-opts-") as tmp:
+            pol = Path(tmp) / "policy"
+            shutil.copytree(REPO_ROOT / "policy", pol)
+            (pol / "first_party.toml").write_text(first_party_toml(["crate-a"]))
+
+            def run(*extra):
+                return subprocess.run(
+                    [sys.executable, str(CHECKER), "--policy-dir", str(pol), "check-first-party", "--online", "--api-base", "http://127.0.0.1:9", "--retries", "0", "--delay", "0", *extra],
+                    capture_output=True, text=True, timeout=60,
+                )
+
+            for bad in (("--timeout", "0"), ("--timeout", "-1"), ("--retries", "-1"), ("--delay", "-1")):
+                with self.subTest(bad):
+                    proc = run(*bad) if bad[0] != "--retries" and bad[0] != "--delay" else subprocess.run(
+                        [sys.executable, str(CHECKER), "--policy-dir", str(pol), "check-first-party", "--online", "--api-base", "http://127.0.0.1:9", "--timeout", "1", *([] if bad[0] == "--retries" else ["--retries", "0"]), *bad],
+                        capture_output=True, text=True, timeout=60)
+                    self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+                    self.assertIn("must be positive", proc.stderr)
+            proc = run("--timeout", "1")  # nothing listens on port 9: the run fails, it does not crash
+            self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout + proc.stderr)
+            self.assertIn("FAIL crate-a: unreachable", proc.stdout)
+            (pol / "first_party.toml").unlink()
+            proc = run("--timeout", "1")
+            self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+            self.assertIn("lists no crates", proc.stderr)
+
+    def test_sw_145_a_redirect_is_not_an_answer(self) -> None:
+        answers = {"crate-a": (302, b"", {"Location": "{base}/crates/crate-b/owner_team"}), "crate-b": (200, {"teams": [_team()]}, {})}
+        with _OwnerApi(answers) as api:
+            with self.assertRaises(RuntimeError) as ctx:
+                deps_check._owner_teams(api.base, "crate-a", 5, 0, 0)
+        self.assertEqual(str(ctx.exception), "HTTP 302")
+        self.assertEqual([r[0] for r in api.requests], ["/crates/crate-a/owner_team"])
+        self.assertIsNone(deps_check._NoRedirect().redirect_request(None, None, 302, "x", {}, "http://x"))
+
+    def test_sw_146_a_crate_name_is_quoted_in_the_url(self) -> None:
+        with _OwnerApi({}) as api:
+            with self.assertRaises(RuntimeError):
+                deps_check._owner_teams(api.base, "a b?c#d", 5, 0, 0)
+        self.assertEqual(api.requests[0][0], "/crates/a%20b%3Fc%23d/owner_team")
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class GenerateDeny(unittest.TestCase):
+    """The generated cargo-deny configuration says what the policy says, line by line."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-deny-")
+        self.pol = Path(self._tmp.name) / "policy"
+        self.pol.mkdir()
+        self.out = Path(self._tmp.name) / "deny.toml"
+        extra_root = f'[[root]]\nid = "b"\nrepo = "o/b"\ntargets = {TARGETS_TOML[:-1]}, "riscv64gc-unknown-linux-gnu"]\nfirst_party = [{{ name = "member-b", path = "b" }}]\n'
+        write(self.pol / "roots.toml", "schema = 1\n" + PolicyFiles.ROOT.replace("first_party = []", 'first_party = [{ name = "member-a", path = "a" }]') + extra_root)
+        write(self.pol / "budgets.toml", "schema = 1\n")
+        e = lambda n, v, **kw: entry(n, v, ["runtime"], **kw)
+        (self.pol / "foundation.toml").write_text(
+            "schema = 1\n\n" + "\n\n".join([e("g", "1.0.0"), e("g", "2.0.0"), e("h", "1.0.0", build_script=True), e("pubcrate", "1.0.0")]) + "\n"
+        )
+        (self.pol / "exceptions.toml").write_text(
+            "schema = 1\n\n" + EXC.format(name="exc", ver="1.0.0", ck="b" * 64, root="a", arts='["x"]', exp=FUTURE).replace("scopes", "build_script = true\nscopes", 1) + "\n"
+            + "\n" + EXC.format(name="pubcrate", ver="1.0.0", ck="c" * 64, root="a", arts='["x"]', exp=FUTURE) + "\n"
+        )
+        (self.pol / "skip.toml").write_text(
+            'schema = 1\n[[skip]]\nname = "g"\nversion = "1.0.0"\nroot = "a"\nreason = "a \\"quoted\\" back\\\\slash"\nexpires = 2027-03-01\n'
+            '[[skip]]\nname = "g"\nversion = "1.0.0"\nroot = "b"\nreason = "second"\nexpires = 2027-04-01\n'
+        )
+        (self.pol / "native.toml").write_text(
+            'schema = 1\n[[deny]]\nname = "bad-sys"\nreason = "say \\"no\\" \\\\ always"\n[[deny]]\nname = "zstd-*"\nreason = "glob"\n[[allow]]\nname = "x"\nreason = "r"\n'
+        )
+        (self.pol / "first_party.toml").write_text(first_party_toml(["pubcrate"]))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def gen(self) -> tuple[str, dict]:
+        proc = subprocess.run([sys.executable, str(CHECKER), "--policy-dir", str(self.pol), "generate-deny", "--output", str(self.out)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        text = self.out.read_text()
+        return text, tomllib.loads(text)
+
+    def test_sw_150_the_generated_file_lists_exactly_what_the_policy_allows_denies_and_skips(self) -> None:
+        text, deny = self.gen()
+        allow = {a["crate"]: a["reason"] for a in deny["bans"]["allow"]}
+        self.assertEqual(allow["member-a"], "T0 first-party (CODEOWNERS)")
+        self.assertEqual(allow["member-b"], "T0 first-party (CODEOWNERS)")
+        self.assertIn("pubcrate", allow)
+        self.assertEqual(allow["pubcrate"], "first-party published crate (policy/first_party.toml)")
+        self.assertNotIn("pubcrate@1.0.0", allow)  # a published crate is allowed by name, never by version
+        self.assertEqual(allow["h@1.0.0"], "T1 Foundation")
+        self.assertEqual(allow["exc@1.0.0"], f"T2 exception, expires {FUTURE}")
+        # `g` is on the skip list, so cargo-deny wants it allowed by name; the checker keeps the exact versions.
+        self.assertEqual(allow["g"], "listed versions 1.0.0, 2.0.0 (skip-listed name; exact versions enforced by the checker)")
+        self.assertNotIn("g@1.0.0", allow)
+        self.assertEqual(len(deny["bans"]["allow"]), len(allow))
+        self.assertEqual(deny["graph"]["targets"], sorted({*COUNTED_TARGETS, "riscv64gc-unknown-linux-gnu"}))
+        self.assertEqual(deny["bans"]["build"]["allow-build-scripts"], [{"crate": "exc@1.0.0"}, {"crate": "h@1.0.0"}])
+        self.assertEqual(
+            deny["bans"]["deny"],
+            [{"crate": "bad-sys", "reason": 'say "no" \\ always'}],  # quotes and backslashes survive; the glob is only a comment
+        )
+        self.assertIn("# native.toml denies the pattern 'zstd-*' (glob); enforced by the checker", text)
+        self.assertEqual(
+            deny["bans"]["skip"],
+            [{"crate": "g@1.0.0", "reason": 'a "quoted" back\\slash (a until 2027-03-01; b until 2027-04-01)'}],
+        )
+        self.assertEqual(deny["bans"]["multiple-versions"], "deny")
+        self.assertEqual(deny["bans"]["wildcards"], "deny")
+        self.assertTrue(deny["bans"]["allow-wildcard-paths"])
+        self.assertEqual(deny["bans"]["build"]["executables"], "deny")
+        self.assertIs(deny["bans"]["build"]["include-workspace"], False)
+        self.assertIs(deny["bans"]["build"]["include-dependencies"], False)
+        self.assertEqual(deny["sources"], {
+            "unknown-registry": "deny", "unknown-git": "deny", "allow-registry": [deps_check.CRATES_IO_INDEX], "allow-git": [],
+        })
+        self.assertIs(deny["graph"]["all-features"], False)
+        self.assertIs(deny["graph"]["no-default-features"], False)
+        self.assertTrue(text.startswith("# GENERATED by"))
+        self.assertTrue(text.endswith("\n"))
+        self.assertFalse(text.endswith("\n\n"))
+
+    def test_sw_151_check_fails_on_a_missing_file_and_names_the_difference(self) -> None:
+        proc = subprocess.run([sys.executable, str(CHECKER), "--policy-dir", str(self.pol), "generate-deny", "--output", str(self.out), "--check"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+        self.assertIn("+[bans]", proc.stdout)
+        self.assertIn("has drifted from policy/", proc.stderr)
+        self.assertFalse(self.out.exists())
+
+
+class VersionRules(unittest.TestCase):
+    """DEP-4 on bare crate lists: which versions of one name may live in one lock."""
+
+    def infos(self, *versions: str, direct: tuple[str, ...] = ()) -> dict:
+        return {("g", v): deps_check.CrateInfo("g", v, None, None, direct=v in direct) for v in versions}
+
+    def found(self, infos: dict, skips=()) -> list[str]:
+        policy = _bare_policy()
+        policy.skips = [deps_check.SkipEntry("g", v, "r", "r", __import__("datetime").date(2027, 1, 1)) for v in skips]
+        root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
+        out: list = []
+        deps_check._check_duplicates(policy, root, infos, out, TODAY_DATE)
+        return [f.code for f in out]
+
+    def test_sw_160_semver_classes(self) -> None:
+        cc = deps_check.compat_class
+        for version, cls in (
+            ("1.2.3", "1"), ("1.0.0-beta.1", "1"), ("2.0.0-rc.1+build.5", "2"), ("0.3.9", "0.3"), ("0.3.0-alpha", "0.3"),
+            ("0.0.4", "0.0.4"), ("0.0.4-rc.1", "0.0.4"), ("0.0.0", "0.0.0"), ("0.1", "0.1"), ("1", "1"), ("1.2", "1"),
+            ("x", "x"), ("1.x.3", "1.x.3"),
+        ):
+            self.assertEqual(cc(version), cls, version)
+        self.assertNotEqual(cc("0.0.4"), cc("0.0.5"))
+        self.assertNotEqual(cc("0.3.9"), cc("0.4.0"))
+        self.assertEqual(cc("0.3.1"), cc("0.3.9"))
+
+    def test_sw_161_two_versions_in_one_semver_class_are_patch_skew_and_never_skippable(self) -> None:
+        self.assertEqual(self.found(self.infos("1.0.0", "1.0.1")), ["patch-skew"])
+        self.assertEqual(self.found(self.infos("1.0.0", "1.0.1"), skips=["1.0.0", "1.0.1"]), ["patch-skew"])
+        self.assertEqual(self.found(self.infos("0.3.1", "0.3.9")), ["patch-skew"])
+        self.assertEqual(self.found(self.infos("1.0.0-beta.1", "1.0.0")), ["patch-skew"])
+        self.assertEqual(self.found(self.infos("1.0.0")), [])
+        self.assertEqual(self.found(self.infos("1.0.0", "1.0.1", "1.5.0")), ["patch-skew"])  # one finding for the class
+
+    def test_sw_162_incompatible_versions_need_a_skip_and_a_direct_crate_is_never_skipped(self) -> None:
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0")), ["duplicate-version"])
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0"), skips=["1.0.0"]), [])
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0"), skips=["2.0.0"]), [])
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0"), skips=["3.0.0"]), ["duplicate-version"])
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0", "3.0.0"), skips=["1.0.0"]), ["duplicate-version"])  # still two classes left
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0", "3.0.0"), skips=["1.0.0", "2.0.0"]), [])
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0"), skips=["1.0.0", "2.0.0"]), [])
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0", direct=("1.0.0",)), skips=["1.0.0", "2.0.0"]), ["duplicate-direct"])
+        self.assertEqual(self.found(self.infos("1.0.0", "2.0.0", direct=("2.0.0",))), ["duplicate-direct"])
+        self.assertEqual(self.found(self.infos("1.0.0", "1.0.1", "2.0.0", direct=("2.0.0",))), ["patch-skew", "duplicate-direct"])
+        # A skip of another root's is not this root's.
+        policy = _bare_policy()
+        policy.skips = [deps_check.SkipEntry("g", "1.0.0", "other", "r", __import__("datetime").date(2027, 1, 1))]
+        root = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {})
+        out: list = []
+        deps_check._check_duplicates(policy, root, self.infos("1.0.0", "2.0.0"), out, TODAY_DATE)
+        self.assertEqual([f.code for f in out], ["duplicate-version"])
+        self.assertIn("['1.0.0', '2.0.0']", out[0].message)
+
+    def test_sw_167_unrelated_names_are_not_duplicates(self) -> None:
+        infos = {("a", "1.0.0"): deps_check.CrateInfo("a", "1.0.0", None, None), ("b", "2.0.0"): deps_check.CrateInfo("b", "2.0.0", None, None)}
+        self.assertEqual(self.found(infos), [])
+
+    def test_sw_168_findings_are_reported_once(self) -> None:
+        f = deps_check.Finding("c", "r", "m")
+        g = deps_check.Finding("c", "r", "m2")
+        h = deps_check.Finding("c", "r2", "m")
+        i = deps_check.Finding("c2", "r", "m")
+        self.assertEqual(deps_check._dedupe([f, f, g, h, i, f]), [f, g, h, i])
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is required for the gate-proof suite")
+class CliAndBom(unittest.TestCase):
+    """Invocation errors fail closed (exit 2) and the BOM says what it should, and fails when the closure is unknown."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="deps-gate-cli-")
+        self.fx = Fixture(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def refuses(self, *args: str, needle: str) -> None:
+        proc = self.fx.run(*args)
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn(needle, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_sw_170_a_run_that_does_not_say_what_to_check_is_refused(self) -> None:
+        self.refuses("check", "--mode", "strict", needle="give --repo PATH (with --root ID) or --all")
+        self.refuses("bom", needle="give --repo PATH (with --root ID) or --all")
+        self.refuses("check", "--repo", str(self.fx.repo), "--root", "nope", needle="unknown root 'nope'")
+        # No --root, and nothing to infer it from (no remote, a directory that is no root's name).
+        (self.fx.base / "nothing-here").mkdir()
+        self.refuses("check", "--repo", str(self.fx.base / "nothing-here"), needle="cannot infer the root for")
+
+    def test_sw_171_the_root_is_inferred_from_the_remote_in_every_spelling_and_not_from_a_longer_name(self) -> None:
+        # The checkout's directory name must not match the root's name, or the name would answer and hide the remote.
+        checkout = self.fx.base / "checkout"
+        self.fx.repo.rename(checkout)
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+
+        def infer(url: str) -> str | None:
+            subprocess.run(["git", "-C", str(checkout), "remote", "remove", "origin"], capture_output=True)
+            subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin", url], check=True)
+            proc = self.fx.run("check", "--repo", str(checkout), "--vendor-dir", str(self.fx.vendor), "--today", TODAY, "--json")
+            return json.loads(proc.stdout)["roots"][0]["root"] if proc.returncode in (0, 1) and proc.stdout.startswith("{") else None
+
+        for url in (
+            "https://example.invalid/fixture/repo.git", "https://example.invalid/fixture/repo.git/", "https://example.invalid/fixture/repo/",
+            "git@example.invalid:fixture/repo.git", "https://example.invalid/fixture/repo",
+        ):
+            with self.subTest(url):
+                self.assertEqual(infer(url), "fixture")
+        self.assertIsNone(infer("https://example.invalid/fixture/other.git"))
+        self.assertIsNone(infer("https://example.invalid/fixture/repo-extra.git"))
+
+    def test_sw_172_a_bom_is_for_one_root_and_a_known_artifact(self) -> None:
+        self.refuses("bom", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--artifact", "nope", needle="unknown artifact 'nope' for root 'fixture'")
+        # Two roots of one overlay in one repository: --root is needed to pick one.
+        deps = self.fx.base / "oprepo" / "deps"
+        write(deps / "roots.toml", "schema = 1\n" + "".join(f'[[root]]\nid = "o{i}"\nrepo = "ov/r{i}"\ntargets = {TARGETS_TOML}\nfirst_party = []\n' for i in (1, 2)))
+        write(deps / "budgets.toml", "schema = 1\n")
+        self.refuses("bom", "--repo", str(deps.parent), "--overlay", str(deps), needle="bom takes exactly one root")
+        self.refuses("check", "--repo", str(self.fx.repo), "--root", "o1", "--overlay", str(deps), needle="comes from the overlay in")
+
+    def test_sw_173_a_bom_of_a_closure_that_cannot_be_measured_fails_but_findings_alone_do_not(self) -> None:
+        def bom(*extra: str) -> subprocess.CompletedProcess:
+            return self.fx.run("bom", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY, *extra)
+
+        self.assertEqual(bom().returncode, 0)
+        self.fx.app_deps["omega"] = '"1"'  # unlisted: a finding, but the BOM is still a faithful list
+        self.fx.write_app()
+        self.fx.lock()
+        self.assertEqual(bom().returncode, 0)
+        self.fx.app_deps["not-vendored"] = '"1"'  # cannot be resolved: the closure is unknown
+        self.fx.write_app()
+        self.assertEqual(bom().returncode, deps_check.EXIT_VIOLATIONS)
+        self.fx.app_deps.pop("not-vendored")
+        self.fx.write_app()
+        (self.fx.repo / "Cargo.lock").unlink()
+        self.assertEqual(bom().returncode, deps_check.EXIT_VIOLATIONS)
+
+    def test_sw_174_bom_scopes_and_tiers_follow_how_a_crate_is_used(self) -> None:
+        proc = self.fx.run("bom", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        bom = json.loads(proc.stdout)
+        comps = {c["bom-ref"]: c for c in bom["components"]}
+        self.assertEqual(comps["pkg:cargo/alpha@1.0.0"]["scope"], "required")
+        self.assertEqual(comps["pkg:cargo/devonly@1.0.0"]["scope"], "optional")  # dev scope only
+        self.assertEqual(comps["pkg:cargo/macro-a@1.0.0"]["scope"], "optional")  # proc-macro scope only
+        self.assertEqual(comps["pkg:cargo/alpha@1.0.0"]["version"], "1.0.0")
+        self.assertEqual(comps["path:app"]["scope"], "required")
+        self.assertEqual({c["bom-ref"] for c in bom["components"]}, set(comps))
+        self.assertEqual(bom["metadata"]["component"], {"type": "application", "bom-ref": "benixos:fixture", "name": "fixture"})
+        props = {p["name"]: p["value"] for p in bom["metadata"]["properties"]}
+        self.assertEqual(props, {"benixos:root": "fixture", "benixos:repo": "fixture/repo", "benixos:targets": ",".join(COUNTED_TARGETS)})
+        self.assertEqual(bom["metadata"]["tools"]["components"], [{"type": "application", "name": "deps_check", "version": deps_check.TOOL_VERSION}])
+        self.assertNotIn("timestamp", bom["metadata"])
+        env = {**self.fx.env(), "SOURCE_DATE_EPOCH": "86400"}
+        stamped = subprocess.run(
+            [sys.executable, str(CHECKER), "--policy-dir", str(self.fx.policy), "bom", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY],
+            env=env, capture_output=True, text=True, cwd=self.fx.base,
+        )
+        self.assertEqual(json.loads(stamped.stdout)["metadata"]["timestamp"], "1970-01-02T00:00:00Z")
+        env["SOURCE_DATE_EPOCH"] = "not-a-number"
+        junk = subprocess.run(
+            [sys.executable, str(CHECKER), "--policy-dir", str(self.fx.policy), "bom", "--repo", str(self.fx.repo), "--root", "fixture", "--vendor-dir", str(self.fx.vendor), "--today", TODAY],
+            env=env, capture_output=True, text=True, cwd=self.fx.base,
+        )
+        self.assertNotIn("timestamp", json.loads(junk.stdout)["metadata"])
+        self.assertEqual(deps_check._purl("a", "1.2.3"), "pkg:cargo/a@1.2.3")
+
+
+class OverlayCodeownersPath(unittest.TestCase):
+    def test_sw_180_an_overlay_directory_nested_in_its_repository_is_checked_under_its_own_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="deps-ov-co-") as tmp:
+            repo = Path(tmp).resolve() / "repo"
+            write(repo / "sub" / "deps" / "roots.toml", "schema = 1\n")
+            write(repo / ".github" / "CODEOWNERS", "/deps/ @x\n")  # covers deps/, not sub/deps/
+            root = deps_check.Root("ov", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {}, overlay_repo=repo, overlay_dir=repo / "sub" / "deps")
+            found = deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE)
+            self.assertEqual([(f.code, f.crate) for f in found], [("codeowners", "sub/deps")])
+            write(repo / ".github" / "CODEOWNERS", "/sub/deps/ @x\n")
+            self.assertEqual(deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE), [])
+            # A directory that is not under the checked repository is named plainly.
+            other = Path(tmp).resolve() / "other"
+            write(other / "deps" / "roots.toml", "schema = 1\n")
+            root.overlay_dir = other / "deps"
+            write(repo / ".github" / "CODEOWNERS", "/nothing/ @x\n")
+            found = deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE)
+            self.assertEqual([f.crate for f in found], ["deps"])
+
+
+class OwnerAllowlistProof(unittest.TestCase):
+    """The owner allowlist of check-first-party: exact logins only, near misses are refused, and the pacing is real."""
+
+    def test_sw_190_a_login_must_equal_an_allowed_login_not_resemble_one(self) -> None:
+        problems = deps_check._owner_problems
+        allowed_teams = ("github:slash-builder:crates", "github:o:t")
+        for login in (
+            "github:slash-builder:crates-x", "xgithub:slash-builder:crates", "xgithub:slash-builder:cratesx", " github:slash-builder:crates",
+            "github:slash-builder:crates ", "github:slash-builder:crates\n", "GITHUB:SLASH-BUILDER:CRATES", "github:slash-builder:crate",
+            "github:o:t2", "", "github",
+        ):
+            with self.subTest(login):
+                _seen, found = problems([{"kind": "team", "login": login}], "team", allowed_teams)
+                self.assertEqual(found, [f"{login!r} is not an allowed owner team"])
+        for login in allowed_teams:
+            self.assertEqual(problems([{"kind": "team", "login": login}], "team", allowed_teams), ([login], []))
+        allowed_users = ("alice", "bob-2")
+        for login in ("alice2", "xalice", "ali", " alice", "alice\n", "Alice", "bob", "bob-22", "alice,bob-2"):
+            with self.subTest(login):
+                self.assertEqual(problems([{"kind": "user", "login": login}], "user", allowed_users)[1], [f"{login!r} is not an allowed owner user"])
+        self.assertEqual(problems([{"kind": "user", "login": "bob-2"}, {"kind": "user", "login": "alice"}], "user", allowed_users), (["bob-2", "alice"], []))
+        self.assertEqual(problems([], "team", allowed_teams), ([], []))
+        self.assertEqual(problems([{"kind": "team", "login": "x"}], "team", ()), (["x"], ["'x' is not an allowed owner team"]))
+
+    def test_sw_191_the_kind_must_be_exactly_the_kind_asked_for_and_one_owner_is_one_problem(self) -> None:
+        problems = deps_check._owner_problems
+        for kind in ("user", "teams", "team-x", "Team", " team", "", None, 5):
+            with self.subTest(repr(kind)):
+                seen, found = problems([{"kind": kind, "login": "github:o:t"}], "team", ("github:o:t",))
+                self.assertEqual(seen, ["github:o:t"])
+                self.assertEqual(len(found), 1)
+                self.assertIn("expected 'team'", found[0])
+        # Wrong kind AND not on the list: one problem for that owner, and it is the kind.
+        _seen, found = problems([{"kind": "user", "login": "stranger"}], "team", ("github:o:t",))
+        self.assertEqual(found, ["'stranger' has kind 'user', expected 'team'"])
+        _seen, found = problems([{"kind": "users", "login": "alice"}], "user", ("alice",))
+        self.assertEqual(found, ["'alice' has kind 'users', expected 'user'"])
+        # An owner without a usable login is shown as such, and is never allowed.
+        for owner in ({"kind": "team"}, {"kind": "team", "login": None}, {"kind": "team", "login": 5}, {"kind": "team", "login": ["github:o:t"]}):
+            with self.subTest(owner):
+                seen, found = problems([owner], "team", ("github:o:t", "5"))
+                self.assertEqual((seen, found), (["<no login>"], ["'<no login>' is not an allowed owner team"]))
+        self.assertEqual(problems([{"login": "github:o:t"}], "team", ("github:o:t",))[1], ["'github:o:t' has kind 'None', expected 'team'"])
+
+    def run_check(self, teams, users, *, delay="0", allowed_teams=(TEAM, TEAM + "-x", "github:other:crates"), allowed_users=(USER,)):
+        with tempfile.TemporaryDirectory(prefix="owner-allow-") as tmp:
+            pol = Path(tmp) / "policy"
+            shutil.copytree(REPO_ROOT / "policy", pol)
+            (pol / "first_party.toml").write_text(first_party_toml(["crate-a"], teams=allowed_teams, users=allowed_users))
+            with _OwnerApi({"crate-a": (200, {"teams": teams}, {})}, {"crate-a": (200, {"users": users}, {})}) as api:
+                return subprocess.run(
+                    [sys.executable, str(CHECKER), "--policy-dir", str(pol), "check-first-party", "--online", "--api-base", api.base, "--delay", delay, "--retries", "0", "--timeout", "5"],
+                    capture_output=True, text=True, timeout=120,
+                )
+
+    def test_sw_192_the_crates_own_team_must_be_one_of_its_owners_exactly_and_the_report_says_so_first(self) -> None:
+        good = self.run_check([_team()], [_user()])
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        for label, teams in {
+            "an allowed near miss (prefix)": [_team(TEAM + "-x")],
+            "another allowed team": [_team("github:other:crates")],
+            "the login as a user": [_team(TEAM, kind="user")],
+            "no teams at all": [],
+        }.items():
+            with self.subTest(label):
+                proc = self.run_check(teams, [_user()])
+                self.assertEqual(proc.returncode, deps_check.EXIT_VIOLATIONS, proc.stdout)
+                line = next(l for l in proc.stdout.splitlines() if l.startswith("FAIL crate-a:"))
+                self.assertTrue(line.startswith(f"FAIL crate-a: not owned by {TEAM}"), line)
+        # Both a missing own team and a stranger: the own team is named first, then the rest, in order.
+        proc = self.run_check([_team("github:other:crates")], [_user("stranger")])
+        line = next(l for l in proc.stdout.splitlines() if l.startswith("FAIL crate-a:"))
+        self.assertRegex(line, rf"^FAIL crate-a: not owned by {re.escape(TEAM)}; 'stranger' is not an allowed owner user \(teams: github:other:crates; users: stranger\)$")
+
+    def test_sw_193_nothing_is_checked_without_the_allowlist_and_the_files_keys_are_required(self) -> None:
+        policy = _bare_policy(["crate-a"])
+        self.assertIsNone(policy.first_party_owners)
+        args = argparse.Namespace(online=True, api_base="http://127.0.0.1:9", timeout=1.0, retries=0, delay=0.0)
+        with self.assertRaises(deps_check.PolicyError) as ctx:
+            deps_check.cmd_check_first_party(policy, args)
+        self.assertIn("carries no owner allowlist", str(ctx.exception))
+
+    def serve_and_run(self, names, delay, **api) -> list[float]:
+        stamps: list[float] = []
+        with tempfile.TemporaryDirectory(prefix="owner-pace-") as tmp:
+            pol = Path(tmp) / "policy"
+            shutil.copytree(REPO_ROOT / "policy", pol)
+            (pol / "first_party.toml").write_text(first_party_toml(names))
+            policy = deps_check.load_policy(pol)
+            answers = {n: (200, {"teams": [_team()]}, {}) for n in names}
+            with _OwnerApi(answers) as server:
+                args = argparse.Namespace(online=True, api_base=server.base, timeout=5.0, retries=0, delay=delay)
+                with unittest.mock.patch.object(deps_check.time, "sleep", side_effect=lambda s: stamps.append(s)):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        deps_check.cmd_check_first_party(policy, args)
+        return stamps
+
+    def test_sw_194_every_request_but_the_first_is_preceded_by_the_delay(self) -> None:
+        self.assertEqual(self.serve_and_run(["crate-a"], 7.5), [7.5])  # team, pause, user: nothing before the first
+        self.assertEqual(self.serve_and_run(["crate-a", "crate-b", "crate-c"], 2.5), [2.5] * 5)  # 6 requests, 5 pauses
+
+    def test_sw_195_a_retry_waits_the_delay_and_the_first_try_does_not(self) -> None:
+        pauses: list[float] = []
+        ok = (200, {"teams": [_team()]}, {})
+        with _OwnerApi({"crate-a": [(500, {}, {}), (500, {}, {}), ok]}) as api:
+            with unittest.mock.patch.object(deps_check.time, "sleep", side_effect=lambda s: pauses.append(s)):
+                teams = deps_check._owner_teams(api.base, "crate-a", 3.0, 2, 4.5)
+        self.assertEqual(len(teams), 1)
+        self.assertEqual(pauses, [4.5, 4.5])  # two retries, each after one pause; not the 3.0 timeout, not before the first try
+        pauses.clear()
+        with _OwnerApi({"crate-a": ok}) as api, unittest.mock.patch.object(deps_check.time, "sleep", side_effect=lambda s: pauses.append(s)):
+            deps_check._owner_teams(api.base, "crate-a", 3.0, 2, 4.5)
+        self.assertEqual(pauses, [])
+
+    def test_sw_196_a_network_error_is_retried_like_a_busy_registry(self) -> None:
+        import urllib.error
+
+        class Resp:
+            def __init__(self, body: bytes) -> None:
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a) -> None:
+                return None
+
+            def read(self, n: int) -> bytes:
+                return self.body[:n]
+
+        calls: list[int] = []
+
+        class Opener:
+            def open(self, req, timeout=None):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise urllib.error.URLError("connection refused")
+                if len(calls) == 2:
+                    raise TimeoutError("timed out")
+                return Resp(json.dumps({"teams": [_team()]}).encode())
+
+        with unittest.mock.patch.object(deps_check.urllib.request, "build_opener", return_value=Opener()):
+            self.assertEqual(len(deps_check._owner_teams("http://127.0.0.1:1", "crate-a", 1.0, 2, 0)), 1)
+            self.assertEqual(len(calls), 3)
+            calls.clear()
+            with self.assertRaises(RuntimeError) as ctx:
+                deps_check._owner_teams("http://127.0.0.1:1", "crate-a", 1.0, 1, 0)
+            self.assertEqual(str(ctx.exception), "unreachable (TimeoutError)")
+            self.assertEqual(len(calls), 2)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is required for the ratchet tests")
+class RatchetObjects(unittest.TestCase):
+    """A base commit whose objects cannot be read is a policy error, whatever part of the object database is missing."""
+
+    setUp, tearDown, ratchet = Ratchet.setUp, Ratchet.tearDown, Ratchet.ratchet
+
+    def drop(self, rev: str) -> None:
+        sha = _git(self.top, "rev-parse", rev)
+        obj = self.top / ".git" / "objects" / sha[:2] / sha[2:]
+        self.assertTrue(obj.is_file(), obj)
+        obj.chmod(0o644)
+        obj.unlink()
+
+    def test_sw_60_a_base_whose_root_tree_is_missing_cannot_be_listed(self) -> None:
+        self.assertEqual(self.ratchet(self.base).returncode, deps_check.EXIT_OK)
+        self.drop(f"{self.base}^{{tree}}")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("git ls-tree", proc.stderr)
+        self.assertIn("cannot ratchet (fail closed)", proc.stderr)
+
+    def test_sw_61_a_base_whose_budgets_file_object_is_missing_cannot_be_read(self) -> None:
+        self.drop(f"{self.base}:policy/budgets.toml")
+        proc = self.ratchet(self.base)
+        self.assertEqual(proc.returncode, deps_check.EXIT_ERROR, proc.stdout + proc.stderr)
+        self.assertIn("git show", proc.stderr)
+        self.assertIn("cannot ratchet (fail closed)", proc.stderr)
+
+
+def _git_repo(path: Path, files: dict[str, str] | None = None) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    for rel, text in (files or {}).items():
+        write(path / rel, text)
+    if files:
+        subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+    return path
+
+
+class TreeParseClosure(unittest.TestCase):
+    """The `cargo tree` line format `<features>|<package>|`: what the parse refuses, since it must be exact or raise."""
+
+    def refuses(self, text: str) -> None:
+        with self.assertRaises(RuntimeError):
+            deps_check.parse_tree(text)
+
+    def test_sw_200_a_package_line_has_exactly_the_shape_cargo_prints(self) -> None:
+        for bad in (
+            "|a|b v1.0.0|",  # a name that is not a crate name
+            "|a.b v1.0.0|",
+            "|a(b v1.0.0|",
+            "|a v1.0|x|",  # a version that holds a bar
+            "|a v1.0(x)|",  # ... or a parenthesis
+            "|a v1.0.0 extra|",
+            "|a v1.0.0 (|",
+            "|a v1.0.0 ()x|",
+            "|a v1.0.0 (proc-macro) junk|",
+            "    |a v1.0.0|",  # indentation without a branch mark
+            "|a v1.0.0|\n    |b v1.0.0|\n",  # ... also under a line that is one level up: still no branch mark
+            "|├── a v1.0.0|",  # a branch mark after the bar is part of the package text
+            "a v1.0.0|",  # no features field
+            "|a v1.0.0",  # no closing bar
+            "f g|a v1.0.0|",  # a space in the features
+        ):
+            with self.subTest(bad):
+                self.refuses(bad + "\n")
+        for ok, name, src in (
+            ("|a v1.0.0|", "a", None),
+            ("f1,f2|a v1.0.0 (/r/x)|", "a", "path:/r/x"),
+            ("|a v1.0.0 (/r/ev|il)|", "a", "path:/r/ev|il"),
+            ("|a v1.0.0 (/r/ev(il)|", "a", "path:/r/ev(il"),
+            ("|a v1.0.0 (/r/x (/r/crates/app))|", "a", "path:/r/x (/r/crates/app)"),
+            ("|a v1.0.0 (proc-macro) (/r/x)|", "a", "path:/r/x"),
+            ("|a v1.0.0 (git+https://e.invalid/a.git#1)|", "a", "git+https://e.invalid/a.git#1"),
+            ("|a v1.0.0 (C:\\\\r\\\\x)|", "a", "path:C:\\\\r\\\\x"),
+            ("|a v1.0.0 (D:/r/x)|", "a", "path:D:/r/x"),
+            ("|a v1.0.0| (*)", "a", None),
+        ):
+            with self.subTest(ok):
+                (n,) = deps_check.parse_tree(ok + "\n")
+                self.assertEqual((n.name, n.source), (name, src))
+        (n,) = deps_check.parse_tree("|a v1.0.0 (proc-macro)|\n")
+        self.assertTrue(n.proc_macro)
+        (n,) = deps_check.parse_tree("|a v1.0.0 (/proc-macro)|\n")
+        self.assertFalse(n.proc_macro)
+        (n,) = deps_check.parse_tree("f1,,f2|a v1.0.0|\n")
+        self.assertEqual(n.features, ["f1", "f2"])
+        (n,) = deps_check.parse_tree("|a v1.0.0 (/r/line\u2028sep\x85x)|\n")  # not a line break to the parse
+        self.assertEqual(n.source, "path:/r/line\u2028sep\x85x")
+        nodes = deps_check.parse_tree("|a v1.0.0|\n└── |b v1.0.0|\n    └── |c v1.0.0|\n")
+        self.assertEqual([x.depth for x in nodes], [0, 1, 2])
+        nodes = deps_check.parse_tree("|a v1.0.0|\n├── |b v1.0.0|\n│   └── |c v1.0.0|\n└── |d v1.0.0|\n")
+        self.assertEqual([(x.name, x.depth) for x in nodes], [("a", 0), ("b", 1), ("c", 2), ("d", 1)])
+
+    def test_sw_200b_a_line_cannot_be_deeper_than_one_level_below_the_line_above_it(self) -> None:
+        # Anything else would make the line a root of its own, with a runtime scope and no parent: `evil` below is not
+        # a dependency of `app`, so it is refused rather than read as one more crate of the closure.
+        for bad in (
+            "|app v0.1.0 (/r)|\n        └── |evil v1.0.0|\n",
+            "|app v0.1.0 (/r)|\n└── |a v1.0.0|\n        └── |evil v1.0.0|\n",
+            "    └── |a v1.0.0|\n",  # a block that starts indented
+            "|a v1.0.0|\n\n└── |b v1.0.0|\n",  # a blank line ends the tree: the next line starts a new one at depth 0
+            "|a v1.0.0|\n├── |b v1.0.0|\n│   │   └── |c v1.0.0|\n",
+        ):
+            with self.subTest(bad):
+                with self.assertRaises(RuntimeError) as ctx:
+                    deps_check.parse_tree(bad)
+                self.assertIn("deeper than the line above it", str(ctx.exception))
+        # What cargo prints is accepted: one level down, any number of levels back up, a new tree after a blank line.
+        text = "|a v1.0.0|\n├── |b v1.0.0|\n│   └── |c v1.0.0|\n│       └── |d v1.0.0|\n└── |e v1.0.0|\n\n|f v1.0.0|\n└── |g v1.0.0|\n"
+        nodes = deps_check.parse_tree(text)
+        self.assertEqual([(n.name, n.depth, n.parent.name if n.parent else None) for n in nodes],
+                         [("a", 0, None), ("b", 1, "a"), ("c", 2, "b"), ("d", 3, "c"), ("e", 1, "a"), ("f", 0, None), ("g", 1, "f")])
+
+    def test_sw_201_a_directory_name_with_a_branch_mark_in_it_is_not_a_branch(self) -> None:
+        (n,) = deps_check.parse_tree("|a v1.0.0 (/r/├── x/└── y)|\n")
+        self.assertEqual((n.depth, n.source), (0, "path:/r/├── x/└── y"))
+
+    def test_sw_202_a_path_package_is_what_its_directory_says_it_is(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="verify-") as tmp:
+            d = Path(tmp) / "pkg"
+            write(d / "Cargo.toml", '[package]\nname = "a"\nversion = "1.0.0"\n')
+            line = lambda name, ver, path: deps_check.parse_tree(f"|{name} v{ver} ({path})|\n")
+            deps_check.verify_path_nodes(line("a", "1.0.0", d))
+            write(d / "Cargo.toml", '[package]\nname = "a"\nversion.workspace = true\n')
+            deps_check.verify_path_nodes(line("a", "1.0.0", d))  # an inherited version is a table: not compared
+            for name, ver in (("b", "1.0.0"), ("a", "2.0.0")):
+                write(d / "Cargo.toml", '[package]\nname = "a"\nversion = "1.0.0"\n')
+                with self.assertRaises(deps_check.CargoError):
+                    deps_check.verify_path_nodes(line(name, ver, d))
+            write(d / "Cargo.toml", '[package]\nname = 5\nversion = "1.0.0"\n')
+            with self.assertRaises(deps_check.CargoError):
+                deps_check.verify_path_nodes(line("a", "1.0.0", d))
+            for text in ("this is [not toml", '[workspace]\nmembers = []\n', "[package]\n"):
+                write(d / "Cargo.toml", text)
+                with self.assertRaises(deps_check.CargoError):
+                    deps_check.verify_path_nodes(line("a", "1.0.0", d))
+            with self.assertRaises(deps_check.CargoError):
+                deps_check.verify_path_nodes(line("a", "1.0.0", Path(tmp) / "missing"))
+            # A registry crate has no directory to check, and a directory is read once however many nodes name it.
+            deps_check.verify_path_nodes(deps_check.parse_tree("|a v1.0.0|\n"))
+            write(d / "Cargo.toml", '[package]\nname = "a"\nversion = "1.0.0"\n')
+            deps_check.verify_path_nodes(deps_check.parse_tree(f"|a v1.0.0 ({d})|\n└── |a v1.0.0 ({d})|\n"))
+
+
+class TrackedNamesClosure(unittest.TestCase):
+    """The names git tracks, read exactly, and what is made of them."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="tracked-")
+        self.base = Path(self._tmp.name).resolve()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_sw_210_tracked_names_are_the_index_exactly_and_the_environment_cannot_redirect_them(self) -> None:
+        a = _git_repo(self.base / "a", {"a.txt": "1", "dir/b.txt": "2"})
+        b = _git_repo(self.base / "b", {"other.txt": "x"})
+        self.assertEqual(sorted(deps_check.tracked_files(a)), ["a.txt", "dir/b.txt"])
+        self.assertEqual(deps_check.tracked_files(_git_repo(self.base / "empty")), [])
+        for var, value in (
+            ("GIT_DIR", str(b / ".git")),
+            ("GIT_INDEX_FILE", str(b / ".git" / "index")),
+            ("GIT_WORK_TREE", str(b)),
+            ("GIT_COMMON_DIR", str(b / ".git")),
+        ):
+            with self.subTest(var), unittest.mock.patch.dict(os.environ, {var: value}):
+                self.assertEqual(sorted(deps_check.tracked_files(a)), ["a.txt", "dir/b.txt"])
+
+    def test_sw_211_a_configured_fsmonitor_hook_is_never_run(self) -> None:
+        repo = _git_repo(self.base / "r", {"a.txt": "1"})
+        mark = self.base / "MARK"
+        hook = self.base / "hook.sh"
+        hook.write_text(f'#!/bin/sh\ntouch {mark}\nprintf "\\0"\n')
+        hook.chmod(0o755)
+        subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", str(hook)], check=True)
+        self.assertEqual(deps_check.tracked_files(repo), ["a.txt"])
+        self.assertFalse(mark.exists(), "a repository's own fsmonitor hook ran")
+
+    def test_sw_212_what_is_not_a_checkout_has_no_tracked_names_and_what_is_a_broken_checkout_is_an_error(self) -> None:
+        export = self.base / "export"
+        write(export / "a.txt", "1")
+        self.assertIsNone(deps_check.tracked_files(export))
+        # `.git` as a file (a worktree or a submodule) that points nowhere, and as a directory that is not a repository.
+        (export / ".git").write_text("gitdir: /nonexistent/for/sure\\n")
+        with self.assertRaises(deps_check.GitError):
+            deps_check.tracked_files(export)
+        (export / ".git").unlink()
+        (export / ".git").mkdir()
+        with self.assertRaises(deps_check.GitError):
+            deps_check.tracked_files(export)
+
+    def test_sw_213_names_are_decoded_from_bytes_without_losing_any_and_empty_entries_are_dropped(self) -> None:
+        fake = subprocess.CompletedProcess([], 0, stdout=b"a/\xffb\x00c\x00\x00", stderr=b"")
+        with unittest.mock.patch.object(deps_check.subprocess, "run", return_value=fake):
+            names = deps_check.tracked_files(self.base)
+        self.assertEqual(names, [os.fsdecode(b"a/\xffb"), "c"])
+        self.assertNotEqual(names[0], "a/b")
+
+    def test_sw_214_caseless_keys_follow_unicode_matching(self) -> None:
+        key = deps_check._caseless_key
+        self.assertEqual(key("Crates/Foo"), key("crates/FOO"))
+        self.assertEqual(key("caf\u00e9"), key("cafe\u0301"))  # composed and decomposed
+        self.assertEqual(key("CAF\u00c9"), key("cafe\u0301"))
+        self.assertEqual(key("stra\u00dfe"), key("STRASSE"))  # case folding, not lower-casing
+        self.assertEqual(key("a\u0345\u0300"), key("a\u0300\u0345"))  # marks are put in canonical order before folding
+        self.assertNotEqual(key("crates/foo"), key("crates/fo0"))
+        self.assertNotEqual(key("crates/foo"), key("crates/foo "))
+
+    def test_sw_215_a_tracked_path_that_is_inside_an_owned_directory_only_when_case_is_ignored_is_a_variant(self) -> None:
+        variants = deps_check.case_variants
+        tracked = ["crates/foo/a.rs", "crates/Foo/b.rs", "crates/FOO", "crates/foo", "crates/foolish/c.rs", "crates/foobar", "x/crates/foo/d.rs", "crates/f\u00f6o/e.rs"]
+        self.assertEqual(variants(tracked, "crates/foo"), ["crates/FOO", "crates/Foo/b.rs"])
+        self.assertEqual(variants(tracked, "crates/foo/"), ["crates/FOO", "crates/Foo/b.rs"])
+        self.assertEqual(variants(["crates/Foo/b.rs", "crates/Fo/c"], "crates/Foo"), [])  # exact spelling is not a variant
+        self.assertEqual(variants(["a/B", "a/b/c", "A/b"], "a/b"), ["A/b", "a/B"])
+        self.assertEqual(variants(["README", "readme"], "."), [])
+        self.assertEqual(variants(["b/Z", "b/z", "b/Y"], "B"), ["b/Y", "b/Z", "b/z"])  # sorted
+
+    def test_sw_216_the_files_of_a_member_are_the_tracked_ones_exactly_spelled_plus_what_is_on_disk(self) -> None:
+        repo = self.base / "repo"
+        write(repo / "crates" / "app" / "Cargo.toml", "x = 1\n")
+        write(repo / "crates" / "app" / "src" / "lib.rs", "//\n")
+        tracked = ["crates/app/Cargo.toml", "crates/app/Cargo.toml", "crates/App/evil.rs", "crates/app/gone.rs", "crates/appx/y", "other"]
+        self.assertEqual(
+            deps_check._member_files(repo, "crates/app", tracked),
+            ["crates/app/Cargo.toml", "crates/app/gone.rs", "crates/app/src/lib.rs"],
+        )
+        # A member that is missing on disk, or a symlink, is read from the index alone, still without duplicates.
+        self.assertEqual(deps_check._member_files(repo, "crates/ghost", ["crates/ghost/a", "crates/ghost/a", "crates/ghost/b"]), ["crates/ghost/a", "crates/ghost/b"])
+        outside = self.base / "outside"
+        write(outside / "secret.rs", "//\n")
+        (repo / "linked").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(deps_check._member_files(repo, "linked", ["linked/a"]), ["linked/a"])
+        self.assertEqual(deps_check._member_files(repo, "linked"), [])
+        # The repository root as a member takes every tracked path.
+        self.assertEqual(deps_check._under(["a/b", "c"], "."), ["a/b", "c"])
+        self.assertEqual(deps_check._under(["a/b", "c"], ""), ["a/b", "c"])
+        self.assertEqual(deps_check._under(["a/b", "ab/c", "c"], "a"), ["a/b"])
+        self.assertEqual(deps_check._under(["a/b", "ab/c", "c"], "/a/"), ["a/b"])
+
+    def test_sw_217_control_characters_in_a_name_are_refused_wherever_the_name_is_seen(self) -> None:
+        repo = self.base / "repo"
+        names = ["a\nb", "c\td", "e\x7ff", "g\x01h", "i\rj", "k\x1fl", "m\x00n".replace("\x00", "\x1e"), "o\x0bp"]
+        for n in names:
+            write(repo / "dir" / n, "x")
+        write(repo / "ok name é" / "f", "x")
+        write(repo / "target" / "q\nr", "x")  # build output is not walked
+        write(repo / "node_modules" / "q\ns", "x")
+        write(repo / ".git" / "q\nt", "x")
+        found = deps_check._scan_control_names(repo, "r", None)
+        self.assertEqual([f.crate for f in found], sorted(f"dir/{n}" for n in names))
+        self.assertTrue(all(f.code == "unsafe-path-name" and f.root == "r" for f in found))
+        # A name only in the index (a path git tracks that the working tree does not show) is found too.
+        found = deps_check._scan_control_names(self.base / "empty-dir", "r", ["x/ok", "x/bad\nname", "y\tz"])
+        self.assertEqual([f.crate for f in found], ["x/bad\nname", "y\tz"])
+        self.assertEqual(deps_check._scan_control_names(self.base / "empty-dir", "r", None), [])
+        write(repo / "bigger" / "keep", "x")
+        for i in range(8):
+            write(repo / "many" / f"n{9 - i}\n", "x")  # enough names that a set's own order would not be sorted by chance
+        found = deps_check._scan_control_names(repo, "r", None)
+        self.assertEqual([f.crate for f in found], sorted(f.crate for f in found))
+
+    def test_sw_218_a_case_collision_names_the_overlay_directory_by_its_path_in_the_repository(self) -> None:
+        repo = _git_repo(self.base / "repo", {"sub/deps/roots.toml": "schema = 1\n", ".github/CODEOWNERS": "* @x\n"})
+        blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=b"x", capture_output=True, check=True).stdout.decode().strip()
+        subprocess.run(["git", "-C", str(repo), "update-index", "--add", "--cacheinfo", f"100644,{blob},Sub/deps/evil"], check=True)
+        root = deps_check.Root("ov", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {}, overlay_repo=repo, overlay_dir=repo / "sub" / "deps")
+        found = [f for f in deps_check.scan_static(_bare_policy(), root, repo, TODAY_DATE) if f.code == "case-collision"]
+        self.assertEqual([f.crate for f in found], ["Sub/deps/evil"])
+        self.assertIn("the overlay sub/deps/ (sub/deps/)", found[0].message)
+        # A first-party member is checked the same way, and a repository that is not a checkout has no index to read.
+        root2 = deps_check.Root("r", "o/r", "Cargo.toml", "Cargo.lock", list(COUNTED_TARGETS), {"sub/deps": "m"})
+        found = [f for f in deps_check.scan_static(_bare_policy(), root2, repo, TODAY_DATE) if f.code == "case-collision"]
+        self.assertEqual([f.crate for f in found], ["Sub/deps/evil"])
+        self.assertIn("first-party member m (sub/deps/)", found[0].message)
+        export = self.base / "export"
+        write(export / "sub" / "deps" / "roots.toml", "schema = 1\n")
+        write(export / ".github" / "CODEOWNERS", "* @x\n")
+        self.assertEqual([f.code for f in deps_check.scan_static(_bare_policy(), root, export, TODAY_DATE) if f.code in ("case-collision", "git-unreadable")], [])
+        (export / ".git").mkdir()
+        self.assertEqual([f.code for f in deps_check.scan_static(_bare_policy(), root, export, TODAY_DATE) if f.code in ("case-collision", "git-unreadable")], ["git-unreadable"])
 
 
 if __name__ == "__main__":

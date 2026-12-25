@@ -1,0 +1,112 @@
+# The rules of deps_check.py, as the mutation sweep (checker/mutation_sweep.py) sees them.
+#
+# Every finding code the checker can emit is claimed by exactly one rule here, and every function that holds a
+# `raise PolicyError` (or a ratchet problem) is claimed by exactly one rule. The sweep stops (exit 2) when the code has a
+# code or such a function that no rule claims, or when a rule claims one that is gone. So a new rule cannot be added
+# without being registered here, and registering it is what gives it mutants: each is deleted in a scratch copy and the
+# gate-proof suite has to fail.
+#
+# `required = true`: a surviving mutant of the rule fails the sweep. `false`: it is reported, not blocking (output
+# formats and command-line handling that do not decide whether a tag may be cut).
+schema = 1
+
+[[rule]]
+id = "DEP-1"
+title = "default deny: name, exact version and lock checksum; scopes; privileged features; path crates; symlinks"
+required = true
+codes = ["unlisted", "checksum-mismatch", "scope-unlisted", "features-unruled", "features-unlisted", "path-not-first-party", "path-outside-repo", "symlink", "lock-mismatch", "source-unavailable", "unsafe-path-name"]
+functions = []
+
+[[rule]]
+id = "DEP-2"
+title = "tiers: T2 exceptions are per artifact and expire"
+required = true
+codes = ["exception-scope", "exception-expired"]
+functions = []
+
+[[rule]]
+id = "NATIVE"
+title = "T3 native code: detection, rulings and bans"
+required = true
+codes = ["native-denied", "native-unruled", "native-forbidden-build-dep", "native-forbidden-feature"]
+functions = []
+
+[[rule]]
+id = "DEP-4"
+title = "versions: semver duplicates, the dated skip list, patch skew, direct crates"
+required = true
+codes = ["patch-skew", "duplicate-direct", "duplicate-version", "skip-expired", "skip-unused", "skip-too-long"]
+functions = []
+
+[[rule]]
+id = "DEP-5"
+title = "sources: crates.io and path only; no git, registry, [patch], [replace] or .cargo source replacement"
+required = true
+codes = ["source-git", "source-registry", "patch", "cargo-config"]
+functions = []
+
+[[rule]]
+id = "DEP-6"
+title = "build-time code: build scripts and proc-macros are listed in their own scope"
+required = true
+codes = ["build-script-unlisted"]
+functions = []
+
+[[rule]]
+id = "DEP-8"
+title = "budgets: ceilings, and ratchet only down"
+required = true
+codes = ["budget-exceeded"]
+functions = ["_parse_artifact", "_ratchet_budgets", "_old_budgets"]
+
+[[rule]]
+id = "DEP-9"
+title = "fail closed: no lock, no resolution, unreadable inputs, counted targets, cargo is handed only plain triples"
+required = true
+codes = ["lock-missing", "lock-unreadable", "cargo-tree-failed", "manifest-unreadable", "repo-missing", "git-unreadable"]
+functions = ["_targets", "run_cargo_tree"]
+
+[[rule]]
+id = "CODEOWNERS"
+title = "every first-party member (and an overlay's deps/) is covered by CODEOWNERS, with GitHub semantics"
+required = true
+codes = ["codeowners", "case-collision"]
+functions = []
+
+# A new group of first-party rules (an owner allow-list, a crate-name rule, limits on the owner check's HTTP options) belongs
+# under FIRST-PARTY: list its finding codes and functions here and add the mutants that bend it to checker/mutants.toml. Until
+# it is listed, the sweep stops with exit 2 and names the function that raises, so it cannot be merged unproven.
+[[rule]]
+id = "FIRST-PARTY"
+title = "the studio's published crates: exact names, crates.io release with a lock checksum, owner team"
+required = true
+codes = ["first-party-source"]
+functions = ["_parse_first_party", "_owner_list", "_owner_problems", "cmd_check_first_party", "_api_base"]
+
+[[rule]]
+id = "OVERLAY"
+title = "a private repository's own roots, budgets and skips; it can never allow a crate for itself"
+required = true
+codes = []
+functions = ["_merge_overlay", "_own_repo_path", "cmd_generate_deny"]
+
+[[rule]]
+id = "POLICY"
+title = "a malformed policy file is a policy error (exit 2), never a pass and never a traceback"
+required = true
+codes = []
+functions = ["_req", "_bool", "_opt_str", "_only", "_str_list", "_no_control", "_tables", "_date", "_checksum", "_scopes", "_parse_root", "_parse_skip", "_load_toml", "load_policy"]
+
+[[rule]]
+id = "GENERATE-DENY"
+title = "the generated cargo-deny configuration matches policy/ (drift fails)"
+required = true
+codes = []
+functions = []
+
+[[rule]]
+id = "CLI"
+title = "invocation errors and the BOM (reporting, not a gate)"
+required = false
+codes = []
+functions = ["_resolve_targets", "cmd_bom", "render_bom"]

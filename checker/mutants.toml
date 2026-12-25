@@ -1,0 +1,4079 @@
+# Curated mutants for checker/mutation_sweep.py. The sweep also deletes every `raise PolicyError` and every statement that
+# adds a finding by itself; these are the changes it cannot derive: a comparison inverted or moved by one, a threshold,
+# an operand dropped from a condition, a scan branch skipped, a constant narrowed.
+#
+# One entry is ONE exact textual replacement in checker/deps_check.py. `old` must occur exactly once (add surrounding
+# text until it does), so the table cannot drift from the code unnoticed. `code` names the finding code an entry removes
+# when it is the only mutant that does (a finding that is built and appended in two statements). `tests` lists extra
+# tests to try first; it is only a hint, the sweep selects the tests that execute the changed line by itself.
+schema = 1
+
+[[mutant]]
+id = "DEP-1/checksum-compare-inverted"
+rule = "DEP-1"
+old = "if info.checksum != listed_checksum:"
+new = "if info.checksum == listed_checksum:"
+
+[[mutant]]
+id = "DEP-1/exception-scopes-not-merged"
+rule = "DEP-1"
+old = "allowed_scopes |= set(exc.scopes)"
+new = "pass"
+
+[[mutant]]
+id = "DEP-1/scope-check-ignores-dev"
+rule = "DEP-1"
+old = "extra = sorted(info.scopes - allowed_scopes)"
+new = "extra = sorted(info.scopes - allowed_scopes - {\"dev\"})"
+
+[[mutant]]
+id = "DEP-1/scope-check-ignores-build"
+rule = "DEP-1"
+old = "extra = sorted(info.scopes - allowed_scopes)"
+new = "extra = sorted(info.scopes - allowed_scopes - {\"build\"})"
+
+[[mutant]]
+id = "DEP-1/scope-check-ignores-proc-macro"
+rule = "DEP-1"
+old = "extra = sorted(info.scopes - allowed_scopes)"
+new = "extra = sorted(info.scopes - allowed_scopes - {\"proc-macro\"})"
+
+[[mutant]]
+id = "DEP-1/scope-check-ignores-runtime"
+rule = "DEP-1"
+old = "extra = sorted(info.scopes - allowed_scopes)"
+new = "extra = sorted(info.scopes - allowed_scopes - {\"runtime\"})"
+
+[[mutant]]
+id = "DEP-1/unlisted-ignores-exceptions-absent"
+rule = "DEP-1"
+old = "if entry is None and exc is None:"
+new = "if entry is None:"
+
+[[mutant]]
+id = "DEP-1/unlisted-needs-either"
+rule = "DEP-1"
+old = "if entry is None and exc is None:"
+new = "if entry is None or exc is None:"
+
+[[mutant]]
+id = "DEP-1/exception-root-ignored"
+rule = "DEP-1"
+old = "x.root == rid and x.name == info.name and x.version == info.version"
+new = "x.name == info.name and x.version == info.version"
+
+[[mutant]]
+id = "DEP-1/exception-version-ignored"
+rule = "DEP-1"
+old = "x.root == rid and x.name == info.name and x.version == info.version"
+new = "x.root == rid and x.name == info.name"
+
+[[mutant]]
+id = "DEP-1/exception-name-ignored"
+rule = "DEP-1"
+old = "x.root == rid and x.name == info.name and x.version == info.version"
+new = "x.root == rid and x.version == info.version"
+
+[[mutant]]
+id = "DEP-1/privileged-flag-inverted"
+rule = "DEP-1"
+old = "if artifact.privileged:"
+new = "if not artifact.privileged:"
+
+[[mutant]]
+id = "DEP-1/privileged-features-never-checked"
+rule = "DEP-1"
+old = "    if info.priv_features:\n        allowed ="
+new = "    if False:\n        allowed ="
+
+[[mutant]]
+id = "DEP-1/allowed-features-swapped"
+rule = "DEP-1"
+old = "allowed = entry.allowed_features if entry is not None else exc.allowed_features"
+new = "allowed = exc.allowed_features if exc is not None else entry.allowed_features"
+
+[[mutant]]
+id = "DEP-1/feature-subset-inverted"
+rule = "DEP-1"
+old = "extra_f = sorted(feats - set(allowed))"
+new = "extra_f = sorted(set(allowed) - feats)"
+
+[[mutant]]
+id = "DEP-1/feature-set-only-last-node"
+rule = "DEP-1"
+old = "info.priv_features.setdefault(artifact.id, set()).update(n.features)"
+new = "info.priv_features[artifact.id] = set(n.features)"
+
+[[mutant]]
+id = "DEP-1/features-merged-only-first"
+rule = "DEP-1"
+old = "info.features.update(n.features)"
+new = "info.features = info.features or set(n.features)"
+
+[[mutant]]
+id = "DEP-1/cache-checksum-not-verified"
+rule = "DEP-1"
+old = "ok = checksum is not None and _sha256_file(crate) == checksum"
+new = "ok = True"
+
+[[mutant]]
+id = "DEP-1/cache-checksum-none-accepted"
+rule = "DEP-1"
+old = "ok = checksum is not None and _sha256_file(crate) == checksum"
+new = "ok = checksum is None or _sha256_file(crate) == checksum"
+
+[[mutant]]
+id = "DEP-1/vendor-checksum-not-verified"
+rule = "DEP-1"
+old = "ok = isinstance(ck_doc, dict) and ck_doc.get(\"package\") == checksum"
+new = "ok = isinstance(ck_doc, dict)"
+
+[[mutant]]
+id = "DEP-1/vendor-checksum-without-lock-checksum"
+rule = "DEP-1"
+old = "if ck.is_file() and checksum:"
+new = "if ck.is_file():"
+
+[[mutant]]
+id = "DEP-1/vendor-checksum-file-optional"
+rule = "DEP-1"
+old = "            ok = False\n            ck = cand / \".cargo-checksum.json\""
+new = "            ok = True\n            ck = cand / \".cargo-checksum.json\""
+
+[[mutant]]
+id = "DEP-1/path-spec-never-scanned"
+rule = "DEP-1"
+old = "if \"path\" in spec:"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-1/resolved-path-never-checked"
+rule = "DEP-1"
+old = "findings.extend(bad)"
+new = "pass"
+
+[[mutant]]
+id = "DEP-1/path-from-the-file-system-is-stripped"
+rule = "DEP-1"
+old = "        rel = target.relative_to(repo.resolve()).as_posix() or \".\"\n    except ValueError:"
+new = "        rel = _norm_rel(target.relative_to(repo.resolve()).as_posix() or \".\")\n    except ValueError:"
+
+[[mutant]]
+id = "DEP-1/path-not-resolved"
+rule = "DEP-1"
+old = "target = (mf.parent / spec[\"path\"]).resolve()"
+new = "target = (mf.parent / spec[\"path\"])"
+
+[[mutant]]
+id = "DEP-1/path-outside-check-skipped"
+rule = "DEP-1"
+old = "        return [Finding(\"path-outside-repo\", root.id, f\"{where}: path dependency {target} is outside the repository\")]"
+new = "        return []"
+
+[[mutant]]
+id = "DEP-1/lock-mismatch-needs-no-checksum"
+rule = "DEP-1"
+old = "if info.checksum is None and info.source in (None, *CRATES_IO_SOURCES):"
+new = "if info.source in (None, *CRATES_IO_SOURCES):"
+
+[[mutant]]
+id = "DEP-1/source-unavailable-only-for-cache"
+rule = "DEP-1"
+old = "if info.source in CRATES_IO_SOURCES:\n            if src is None:"
+new = "if info.source in CRATES_IO_SOURCES and False:\n            if src is None:"
+
+[[mutant]]
+id = "DEP-1/symlink-guard-drops-cargo-dir"
+rule = "DEP-1"
+old = "SYMLINK_GUARDED = frozenset({\".cargo\", \"Cargo.toml\", \"Cargo.lock\"})"
+new = "SYMLINK_GUARDED = frozenset({\"Cargo.toml\", \"Cargo.lock\"})"
+
+[[mutant]]
+id = "DEP-1/symlink-guard-drops-manifest"
+rule = "DEP-1"
+old = "SYMLINK_GUARDED = frozenset({\".cargo\", \"Cargo.toml\", \"Cargo.lock\"})"
+new = "SYMLINK_GUARDED = frozenset({\".cargo\", \"Cargo.lock\"})"
+
+[[mutant]]
+id = "DEP-1/symlink-guard-drops-lock"
+rule = "DEP-1"
+old = "SYMLINK_GUARDED = frozenset({\".cargo\", \"Cargo.toml\", \"Cargo.lock\"})"
+new = "SYMLINK_GUARDED = frozenset({\".cargo\", \"Cargo.toml\"})"
+
+[[mutant]]
+id = "DEP-1/symlink-guard-drops-config"
+rule = "DEP-1"
+old = "name in (\"config\", \"config.toml\"))"
+new = "name in (\"config.toml\",))"
+
+[[mutant]]
+id = "DEP-1/symlink-guard-drops-config-toml"
+rule = "DEP-1"
+old = "name in (\"config\", \"config.toml\"))"
+new = "name in (\"config\",))"
+
+[[mutant]]
+id = "DEP-1/symlink-guard-config-any-dir"
+rule = "DEP-1"
+old = "(d.name == \".cargo\" and name in (\"config\", \"config.toml\"))"
+new = "(name in (\"config\", \"config.toml\"))"
+
+[[mutant]]
+id = "DEP-1/symlinked-file-is-read"
+rule = "DEP-1"
+old = "if f in names and not (Path(dirpath) / f).is_symlink():"
+new = "if f in names:"
+
+[[mutant]]
+id = "DEP-1/symlinked-dir-is-walked"
+rule = "DEP-1"
+old = "dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS and not (d / x).is_symlink())"
+new = "dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)"
+
+[[mutant]]
+id = "DEP-1/skip-dir-git-scanned"
+rule = "DEP-1"
+old = "SKIP_DIRS = frozenset({\".git\", \"target\", \"node_modules\"})"
+new = "SKIP_DIRS = frozenset({\"target\", \"node_modules\"})"
+
+[[mutant]]
+id = "DEP-1/skip-dir-target-scanned"
+rule = "DEP-1"
+old = "SKIP_DIRS = frozenset({\".git\", \"target\", \"node_modules\"})"
+new = "SKIP_DIRS = frozenset({\".git\", \"node_modules\"})"
+
+[[mutant]]
+id = "DEP-1/skip-dir-node-modules-scanned"
+rule = "DEP-1"
+old = "SKIP_DIRS = frozenset({\".git\", \"target\", \"node_modules\"})"
+new = "SKIP_DIRS = frozenset({\".git\", \"target\"})"
+
+[[mutant]]
+id = "DEP-1/dep-tables-drop-dependencies"
+rule = "DEP-1"
+old = "DEP_TABLES = (\"dependencies\", \"dev-dependencies\", \"build-dependencies\")"
+new = "DEP_TABLES = (\"dev-dependencies\", \"build-dependencies\")"
+
+[[mutant]]
+id = "DEP-1/dep-tables-drop-dev"
+rule = "DEP-1"
+old = "DEP_TABLES = (\"dependencies\", \"dev-dependencies\", \"build-dependencies\")"
+new = "DEP_TABLES = (\"dependencies\", \"build-dependencies\")"
+
+[[mutant]]
+id = "DEP-1/dep-tables-drop-build"
+rule = "DEP-1"
+old = "DEP_TABLES = (\"dependencies\", \"dev-dependencies\", \"build-dependencies\")"
+new = "DEP_TABLES = (\"dependencies\", \"dev-dependencies\")"
+
+[[mutant]]
+id = "DEP-1/workspace-dependencies-not-scanned"
+rule = "DEP-1"
+old = "if isinstance(ws, dict) and isinstance(ws.get(\"dependencies\"), dict):"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-1/target-tables-not-scanned"
+rule = "DEP-1"
+old = "for tname, tgt in (doc.get(\"target\") or {}).items():"
+new = "for tname, tgt in {}.items():"
+
+[[mutant]]
+id = "DEP-1/non-table-spec-scanned-as-table"
+rule = "DEP-1"
+old = "if not isinstance(spec, dict):\n                    continue"
+new = "if False:\n                    continue"
+
+[[mutant]]
+id = "DEP-1/absorb-path-nodes-counted"
+rule = "DEP-1"
+old = "            if n.is_path:\n                paths[n.path] = n.name\n                continue"
+new = "            if n.is_path:\n                continue"
+
+[[mutant]]
+id = "DEP-1/nested-path-not-registered"
+rule = "DEP-1"
+old = "paths[n.path] = n.name"
+new = "pass"
+
+[[mutant]]
+id = "DEP-1/direct-flag-any-parent"
+rule = "DEP-1"
+old = "if n.parent is not None and n.parent.is_path:"
+new = "if n.parent is not None:"
+
+[[mutant]]
+id = "DEP-1/pick-lock-last-candidate"
+rule = "DEP-1"
+old = "            return c\n    return cands[0]"
+new = "            return c\n    return cands[-1]"
+
+[[mutant]]
+id = "DEP-1/pick-lock-first-candidate"
+rule = "DEP-1"
+old = "    for c in cands:\n        if c.source in CRATES_IO_SOURCES:\n            return c\n    return cands[0]"
+new = "    return cands[0]"
+
+[[mutant]]
+id = "DEP-1/has-build-script-false-never"
+rule = "DEP-1"
+old = "if build is False:\n        return False"
+new = "if False:\n        return False"
+
+[[mutant]]
+id = "DEP-2/exception-expiry-boundary"
+rule = "DEP-2"
+old = "if x.root == root.id and x.expires < today:"
+new = "if x.root == root.id and x.expires <= today:"
+
+[[mutant]]
+id = "DEP-2/patch-exception-expiry-boundary"
+rule = "DEP-2"
+old = "if p.root == root.id and p.expires < today:"
+new = "if p.root == root.id and p.expires <= today:"
+
+[[mutant]]
+id = "DEP-2/patch-exception-in-scan-expiry-boundary"
+rule = "DEP-2"
+old = "elif exc.expires < today:"
+new = "elif exc.expires <= today:"
+
+[[mutant]]
+id = "DEP-2/exception-expiry-other-root"
+rule = "DEP-2"
+old = "if x.root == root.id and x.expires < today:"
+new = "if x.expires < today:"
+
+[[mutant]]
+id = "DEP-2/patch-expiry-other-root"
+rule = "DEP-2"
+old = "if p.root == root.id and p.expires < today:"
+new = "if p.expires < today:"
+
+[[mutant]]
+id = "DEP-2/exception-artifact-scope-inverted"
+rule = "DEP-2"
+old = "stray = sorted(info.artifacts - set(exc.artifacts))"
+new = "stray = sorted(info.artifacts & set(exc.artifacts))"
+
+[[mutant]]
+id = "DEP-2/exception-scope-also-for-foundation"
+rule = "DEP-2"
+old = "if entry is None and exc is not None:\n        if exc.expires < today:"
+new = "if exc is not None:\n        if exc.expires < today:"
+
+[[mutant]]
+id = "DEP-2/artifact-membership-not-recorded"
+rule = "DEP-2"
+old = "info.artifacts.add(artifact.id)"
+new = "pass"
+
+[[mutant]]
+id = "DEP-2/patch-exception-root-ignored"
+rule = "DEP-2"
+old = "if p.root == rid and p.manifest == manifest and p.package == pkg:"
+new = "if p.manifest == manifest and p.package == pkg:"
+
+[[mutant]]
+id = "DEP-2/patch-exception-manifest-ignored"
+rule = "DEP-2"
+old = "if p.root == rid and p.manifest == manifest and p.package == pkg:"
+new = "if p.root == rid and p.package == pkg:"
+
+[[mutant]]
+id = "DEP-2/patch-exception-package-ignored"
+rule = "DEP-2"
+old = "if p.root == rid and p.manifest == manifest and p.package == pkg:"
+new = "if p.root == rid and p.manifest == manifest:"
+
+[[mutant]]
+id = "NATIVE/sys-suffix-dash-dropped"
+rule = "NATIVE"
+old = "if info.name.endswith(\"-sys\") or info.name.endswith(\"_sys\"):"
+new = "if info.name.endswith(\"_sys\"):"
+
+[[mutant]]
+id = "NATIVE/sys-suffix-underscore-dropped"
+rule = "NATIVE"
+old = "if info.name.endswith(\"-sys\") or info.name.endswith(\"_sys\"):"
+new = "if info.name.endswith(\"-sys\"):"
+
+[[mutant]]
+id = "NATIVE/links-key-ignored"
+rule = "NATIVE"
+old = "if src is not None and src.manifest.get(\"package\", {}).get(\"links\"):"
+new = "if False:"
+
+[[mutant]]
+id = "NATIVE/build-dependency-detection-off"
+rule = "NATIVE"
+old = "hits = sorted(set(policy.native_detect_build_deps) & info.build_dep_names)"
+new = "hits = []"
+
+[[mutant]]
+id = "NATIVE/manifest-build-deps-not-read"
+rule = "NATIVE"
+old = "info.build_dep_names |= _manifest_build_deps(src.manifest)"
+new = "pass"
+
+[[mutant]]
+id = "NATIVE/source-scan-without-flag"
+rule = "NATIVE"
+old = "if scan_sources and src is not None and policy.native_source_extensions:"
+new = "if src is not None and policy.native_source_extensions:"
+
+[[mutant]]
+id = "NATIVE/source-scan-never"
+rule = "NATIVE"
+old = "if scan_sources and src is not None and policy.native_source_extensions:"
+new = "if False:"
+
+[[mutant]]
+id = "NATIVE/source-scan-first-extension-only"
+rule = "NATIVE"
+old = "exts = tuple(policy.native_source_extensions)"
+new = "exts = tuple(policy.native_source_extensions)[:1]"
+
+[[mutant]]
+id = "NATIVE/ruling-ignores-version"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "True"
+
+[[mutant]]
+id = "NATIVE/ruling-version-list-empty-matches"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "(not r.versions or version in r.versions)"
+
+[[mutant]]
+id = "NATIVE/ruling-version-by-prefix"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "(r.versions is None or any(version.startswith(v) for v in r.versions))"
+
+[[mutant]]
+id = "NATIVE/ruling-version-by-suffix"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "(r.versions is None or any(version.endswith(v) for v in r.versions))"
+
+[[mutant]]
+id = "NATIVE/ruling-version-stripped"
+rule = "NATIVE"
+old = "(r.versions is None or version in r.versions)"
+new = "(r.versions is None or version.strip() in r.versions)"
+
+[[mutant]]
+id = "NATIVE/ruling-name-case-folded"
+rule = "NATIVE"
+old = "fnmatch.fnmatchcase(name, r.name)"
+new = "fnmatch.fnmatchcase(name.lower(), r.name.lower())"
+
+[[mutant]]
+id = "NATIVE/ruling-name-matched-by-prefix"
+rule = "NATIVE"
+old = "fnmatch.fnmatchcase(name, r.name)"
+new = "name.startswith(r.name.rstrip(\"*\"))"
+
+[[mutant]]
+id = "NATIVE/ruling-name-exact-not-glob"
+rule = "NATIVE"
+old = "fnmatch.fnmatchcase(name, r.name)"
+new = "name == r.name"
+
+[[mutant]]
+id = "NATIVE/unruled-ignores-denied"
+rule = "NATIVE"
+old = "if info.native_reasons and denied is None and allowed is None:"
+new = "if info.native_reasons and allowed is None:"
+
+[[mutant]]
+id = "NATIVE/unruled-ignores-allowed"
+rule = "NATIVE"
+old = "if info.native_reasons and denied is None and allowed is None:"
+new = "if info.native_reasons and denied is None:"
+
+[[mutant]]
+id = "NATIVE/forbid-checks-also-when-denied"
+rule = "NATIVE"
+old = "if denied is None and allowed is not None:"
+new = "if allowed is not None:"
+
+[[mutant]]
+id = "NATIVE/forbid-checks-need-no-ruling"
+rule = "NATIVE"
+old = "if denied is None and allowed is not None:"
+new = "if denied is None:"
+
+[[mutant]]
+id = "NATIVE/forbidden-build-dep-never-matches"
+rule = "NATIVE"
+old = "bad_bdeps = sorted(set(allowed.forbid_build_dependencies) & info.build_dep_names)"
+new = "bad_bdeps = []"
+
+[[mutant]]
+id = "NATIVE/forbidden-feature-never-matches"
+rule = "NATIVE"
+old = "bad_feats = sorted(set(allowed.forbid_features) & info.features)"
+new = "bad_feats = []"
+
+[[mutant]]
+id = "NATIVE/optional-build-dependency-counts"
+rule = "NATIVE"
+old = "if spec.get(\"optional\", False):"
+new = "if False:"
+
+[[mutant]]
+id = "NATIVE/build-dependency-package-rename-ignored"
+rule = "NATIVE"
+old = "names.add(spec.get(\"package\", dep))"
+new = "names.add(dep)"
+
+[[mutant]]
+id = "NATIVE/build-dependencies-underscore-key-ignored"
+rule = "NATIVE"
+old = "for key in (\"build-dependencies\", \"build_dependencies\"):"
+new = "for key in (\"build-dependencies\",):"
+
+[[mutant]]
+id = "NATIVE/target-build-dependencies-ignored"
+rule = "NATIVE"
+old = "for tgt in (targets.values() if isinstance(targets, dict) else ()):"
+new = "for tgt in ():"
+
+[[mutant]]
+id = "NATIVE/default-detect-list-empty"
+rule = "NATIVE"
+old = "DEFAULT_NATIVE_BUILD_DEPS = (\"cc\", \"cmake\", \"bindgen\", \"pkg-config\", \"vcpkg\", \"cxx-build\", \"nasm-rs\")"
+new = "DEFAULT_NATIVE_BUILD_DEPS = (\"cc\",)"
+
+[[mutant]]
+id = "NATIVE/native-deny-looked-up-in-allow"
+rule = "NATIVE"
+old = "denied = _native_match(policy.native_deny, info.name, info.version)"
+new = "denied = _native_match(policy.native_allow, info.name, info.version)"
+
+[[mutant]]
+id = "NATIVE/native-allow-looked-up-in-deny"
+rule = "NATIVE"
+old = "allowed = _native_match(policy.native_allow, info.name, info.version)"
+new = "allowed = _native_match(policy.native_deny, info.name, info.version)"
+
+[[mutant]]
+id = "NATIVE/native-allow-forbid-keys-for-deny"
+rule = "NATIVE"
+old = "allowed_keys = {\"name\", \"reason\", \"versions\", \"forbid_build_dependencies\", \"forbid_features\"} if kind == \"allow\" else {\"name\", \"reason\", \"versions\"}"
+new = "allowed_keys = {\"name\", \"reason\", \"versions\", \"forbid_build_dependencies\", \"forbid_features\"}"
+
+[[mutant]]
+id = "NATIVE/native-reason-whitespace-accepted"
+rule = "NATIVE"
+old = "reason = _req(n, \"reason\", str, where).strip()"
+new = "reason = _req(n, \"reason\", str, where)"
+
+[[mutant]]
+id = "DEP-4/compat-major-boundary"
+rule = "DEP-4"
+old = "if major > 0:"
+new = "if major >= 0:"
+
+[[mutant]]
+id = "DEP-4/compat-minor-boundary"
+rule = "DEP-4"
+old = "if minor > 0:"
+new = "if minor >= 0:"
+
+[[mutant]]
+id = "DEP-4/compat-zero-zero-patch-merged"
+rule = "DEP-4"
+old = "return f\"0.0.{patch}\""
+new = "return \"0.0\""
+
+[[mutant]]
+id = "DEP-4/compat-build-metadata-kept"
+rule = "DEP-4"
+old = "core = version.split(\"+\", 1)[0]"
+new = "core = version"
+
+[[mutant]]
+id = "DEP-4/compat-prerelease-kept"
+rule = "DEP-4"
+old = "parts = core.split(\"-\", 1)[0].split(\".\")"
+new = "parts = core.split(\".\")"
+
+[[mutant]]
+id = "DEP-4/duplicates-need-three-versions"
+rule = "DEP-4"
+old = "        if len(infos) < 2:\n            continue"
+new = "        if len(infos) < 3:\n            continue"
+
+[[mutant]]
+id = "DEP-4/patch-skew-needs-three"
+rule = "DEP-4"
+old = "if len(vers) > 1:"
+new = "if len(vers) > 2:"
+
+[[mutant]]
+id = "DEP-4/patch-skew-boundary-always"
+rule = "DEP-4"
+old = "if len(vers) > 1:"
+new = "if len(vers) > 0:"
+
+[[mutant]]
+id = "DEP-4/single-class-duplicates-not-skipped"
+rule = "DEP-4"
+old = "if len({compat_class(i.version) for i in infos}) < 2:"
+new = "if len({compat_class(i.version) for i in infos}) < 3:"
+
+[[mutant]]
+id = "DEP-4/direct-duplicates-never"
+rule = "DEP-4"
+old = "        if direct:\n            # DEP-4"
+new = "        if False:\n            # DEP-4"
+
+[[mutant]]
+id = "DEP-4/direct-crates-from-indirect"
+rule = "DEP-4"
+old = "direct = sorted(i.version for i in infos if i.direct)"
+new = "direct = sorted(i.version for i in infos if not i.direct)"
+
+[[mutant]]
+id = "DEP-4/skips-ignored"
+rule = "DEP-4"
+old = "remaining = [i for i in infos if (i.name, i.version) not in skips]"
+new = "remaining = list(infos)"
+
+[[mutant]]
+id = "DEP-4/skips-clear-everything"
+rule = "DEP-4"
+old = "remaining = [i for i in infos if (i.name, i.version) not in skips]"
+new = "remaining = []"
+
+[[mutant]]
+id = "DEP-4/skip-clears-only-with-three"
+rule = "DEP-4"
+old = "if len(rem_classes) > 1:"
+new = "if len(rem_classes) > 2:"
+
+[[mutant]]
+id = "DEP-4/skips-of-other-roots-apply"
+rule = "DEP-4"
+old = "skips = {(s.name, s.version): s for s in policy.skips if s.root == root.id}"
+new = "skips = {(s.name, s.version): s for s in policy.skips}"
+
+[[mutant]]
+id = "DEP-4/skip-expiry-boundary"
+rule = "DEP-4"
+old = "if s.root == root.id and s.expires < today:"
+new = "if s.root == root.id and s.expires <= today:"
+
+[[mutant]]
+id = "DEP-4/skip-expiry-other-root"
+rule = "DEP-4"
+old = "if s.root == root.id and s.expires < today:"
+new = "if s.expires < today:"
+
+[[mutant]]
+id = "DEP-4/skip-too-long-boundary"
+rule = "DEP-4"
+old = "if s.expires > today + _dt.timedelta(days=OVERLAY_SKIP_MAX_DAYS):"
+new = "if s.expires >= today + _dt.timedelta(days=OVERLAY_SKIP_MAX_DAYS):"
+
+[[mutant]]
+id = "DEP-4/skip-window-91-days"
+rule = "DEP-4"
+old = "OVERLAY_SKIP_MAX_DAYS = 90"
+new = "OVERLAY_SKIP_MAX_DAYS = 91"
+
+[[mutant]]
+id = "DEP-4/skip-window-89-days"
+rule = "DEP-4"
+old = "OVERLAY_SKIP_MAX_DAYS = 90"
+new = "OVERLAY_SKIP_MAX_DAYS = 89"
+
+[[mutant]]
+id = "DEP-4/skip-window-public-skips-too"
+rule = "DEP-4"
+old = "if s.overlay and s.root == root.id:"
+new = "if s.root == root.id:"
+
+[[mutant]]
+id = "DEP-4/skip-unused-needs-two-versions"
+rule = "DEP-4"
+old = "versions_of.get(s.name, 0) < 2"
+new = "versions_of.get(s.name, 0) < 1"
+
+[[mutant]]
+id = "DEP-4/skip-unused-ignores-missing-version"
+rule = "DEP-4"
+old = "(s.name, s.version) not in crates or versions_of"
+new = "False or versions_of"
+
+[[mutant]]
+id = "DEP-4/skip-unused-when-version-present"
+rule = "DEP-4"
+old = "(s.name, s.version) not in crates or versions_of"
+new = "(s.name, s.version) in crates or versions_of"
+
+[[mutant]]
+id = "DEP-4/versions-counted-once"
+rule = "DEP-4"
+old = "versions_of[name] = versions_of.get(name, 0) + 1"
+new = "versions_of[name] = 1"
+
+[[mutant]]
+id = "DEP-4/check-date-is-local"
+rule = "DEP-4"
+old = "return _dt.datetime.now(_dt.timezone.utc).date()"
+new = "return _dt.date.today()"
+
+[[mutant]]
+id = "DEP-4/check-date-env-ignored"
+rule = "DEP-4"
+old = "env = os.environ.get(\"DEPS_CHECK_TODAY\")"
+new = "env = None"
+
+[[mutant]]
+id = "DEP-4/skip-date-datetime-accepted"
+rule = "DEP-4"
+old = "if isinstance(val, _dt.date) and not isinstance(val, _dt.datetime):"
+new = "if isinstance(val, _dt.date):"
+
+[[mutant]]
+id = "DEP-4/skip-reason-whitespace-accepted"
+rule = "DEP-4"
+old = "reason = _req(s, \"reason\", str, where).strip()"
+new = "reason = _req(s, \"reason\", str, where)"
+
+[[mutant]]
+id = "DEP-4/overlay-skip-flag-off"
+rule = "DEP-4"
+old = "entry_.overlay = True"
+new = "entry_.overlay = False"
+
+[[mutant]]
+id = "DEP-4/overlay-skips-not-merged"
+rule = "DEP-4"
+old = "skips.extend(new_skips)"
+new = "pass"
+
+[[mutant]]
+id = "DEP-5/lock-source-none-skipped-not"
+rule = "DEP-5"
+old = "if p.source is None or p.source in CRATES_IO_SOURCES:\n                continue"
+new = "if p.source in CRATES_IO_SOURCES:\n                continue"
+
+[[mutant]]
+id = "DEP-5/registry-index-key-ignored"
+rule = "DEP-5"
+old = "if \"registry\" in spec or \"registry-index\" in spec:"
+new = "if \"registry\" in spec:"
+
+[[mutant]]
+id = "DEP-5/registry-key-ignored"
+rule = "DEP-5"
+old = "if \"registry\" in spec or \"registry-index\" in spec:"
+new = "if \"registry-index\" in spec:"
+
+[[mutant]]
+id = "DEP-5/patch-tables-only"
+rule = "DEP-5"
+old = "for key in (\"patch\", \"replace\"):"
+new = "for key in (\"patch\",):"
+
+[[mutant]]
+id = "DEP-5/replace-tables-only"
+rule = "DEP-5"
+old = "for key in (\"patch\", \"replace\"):"
+new = "for key in (\"replace\",):"
+
+[[mutant]]
+id = "DEP-5/empty-patch-table-passes"
+rule = "DEP-5"
+old = "for pkg in pkgs or [\"<empty>\"]:"
+new = "for pkg in pkgs:"
+
+[[mutant]]
+id = "DEP-5/replace-entries-ignored"
+rule = "DEP-5"
+old = "pkgs = list(entries.keys())"
+new = "pkgs = []"
+
+[[mutant]]
+id = "DEP-5/patch-tables-ignored"
+rule = "DEP-5"
+old = "pkgs.extend(tbl.keys() if isinstance(tbl, dict) else [])"
+new = "pass"
+
+[[mutant]]
+id = "DEP-5/patch-exception-without-expiry-check"
+rule = "DEP-5"
+old = "elif exc.expires < today:"
+new = "elif False:"
+
+[[mutant]]
+id = "DEP-5/config-key-source-dropped"
+rule = "DEP-5"
+old = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registries\", \"registry\", \"paths\")"
+new = "FORBIDDEN_CONFIG_KEYS = (\"patch\", \"registries\", \"registry\", \"paths\")"
+
+[[mutant]]
+id = "DEP-5/config-key-patch-dropped"
+rule = "DEP-5"
+old = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registries\", \"registry\", \"paths\")"
+new = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"registries\", \"registry\", \"paths\")"
+
+[[mutant]]
+id = "DEP-5/config-key-registries-dropped"
+rule = "DEP-5"
+old = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registries\", \"registry\", \"paths\")"
+new = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registry\", \"paths\")"
+
+[[mutant]]
+id = "DEP-5/config-key-registry-dropped"
+rule = "DEP-5"
+old = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registries\", \"registry\", \"paths\")"
+new = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registries\", \"paths\")"
+
+[[mutant]]
+id = "DEP-5/config-key-paths-dropped"
+rule = "DEP-5"
+old = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registries\", \"registry\", \"paths\")"
+new = "FORBIDDEN_CONFIG_KEYS = (\"source\", \"patch\", \"registries\", \"registry\")"
+
+[[mutant]]
+id = "DEP-5/config-file-without-extension-ignored"
+rule = "DEP-5"
+old = "for cfg in _walk_files(repo, {\"config.toml\", \"config\"}):"
+new = "for cfg in _walk_files(repo, {\"config.toml\"}):"
+
+[[mutant]]
+id = "DEP-5/config-toml-ignored"
+rule = "DEP-5"
+old = "for cfg in _walk_files(repo, {\"config.toml\", \"config\"}):"
+new = "for cfg in _walk_files(repo, {\"config\"}):"
+
+[[mutant]]
+id = "DEP-5/config-outside-dot-cargo-checked"
+rule = "DEP-5"
+old = "if cfg.parent.name != \".cargo\":\n            continue"
+new = "if False:\n            continue"
+
+[[mutant]]
+id = "DEP-5/config-unreadable-passes"
+rule = "DEP-5"
+old = "except _TOML_ERRORS as exc:\n            f.append(Finding(\"cargo-config\""
+new = "except _TOML_ERRORS as exc:\n            continue\n            f.append(Finding(\"cargo-config\""
+
+[[mutant]]
+id = "DEP-5/crates-io-registry-index-dropped"
+rule = "DEP-5"
+old = "\"registry+https://github.com/rust-lang/crates.io-index\","
+new = ""
+
+[[mutant]]
+id = "DEP-5/crates-io-sparse-dropped"
+rule = "DEP-5"
+old = "\"sparse+https://index.crates.io/\","
+new = ""
+
+[[mutant]]
+id = "DEP-5/resolved-source-not-checked"
+rule = "DEP-5"
+old = "if info.source is not None and info.source not in CRATES_IO_SOURCES:"
+new = "if info.source is not None and False:"
+
+[[mutant]]
+id = "DEP-5/resolved-source-code-always-git"
+rule = "DEP-5"
+old = "code = \"source-git\" if info.source.startswith(\"git+\") else \"source-registry\""
+new = "code = \"source-git\""
+
+[[mutant]]
+id = "DEP-5/resolved-source-code-always-registry"
+rule = "DEP-5"
+old = "code = \"source-git\" if info.source.startswith(\"git+\") else \"source-registry\""
+new = "code = \"source-registry\""
+
+[[mutant]]
+id = "DEP-5/lock-source-code-always-git"
+rule = "DEP-5"
+old = "if p.source.startswith(\"git+\"):"
+new = "if True:"
+
+[[mutant]]
+id = "DEP-5/git-spec-key-case"
+rule = "DEP-5"
+old = "if \"git\" in spec:"
+new = "if \"git\" in spec and \"path\" not in spec:"
+
+[[mutant]]
+id = "DEP-5/crates-io-index-const-changed"
+rule = "DEP-5"
+old = "CRATES_IO_INDEX = \"https://github.com/rust-lang/crates.io-index\""
+new = "CRATES_IO_INDEX = \"https://github.com/rust-lang/crates.io-index.git\""
+
+[[mutant]]
+id = "DEP-6/build-edge-not-build-scope"
+rule = "DEP-6"
+old = "if parent.proc_macro or edge == \"build\" or ps in (\"build\", \"proc-macro\"):"
+new = "if parent.proc_macro or ps in (\"build\", \"proc-macro\"):"
+
+[[mutant]]
+id = "DEP-6/build-scope-not-inherited"
+rule = "DEP-6"
+old = "if parent.proc_macro or edge == \"build\" or ps in (\"build\", \"proc-macro\"):"
+new = "if parent.proc_macro or edge == \"build\":"
+
+[[mutant]]
+id = "DEP-6/proc-macro-children-not-build"
+rule = "DEP-6"
+old = "if parent.proc_macro or edge == \"build\" or ps in (\"build\", \"proc-macro\"):"
+new = "if edge == \"build\" or ps in (\"build\", \"proc-macro\"):"
+
+[[mutant]]
+id = "DEP-6/dev-scope-only-by-edge"
+rule = "DEP-6"
+old = "elif edge == \"dev\" or ps == \"dev\":"
+new = "elif edge == \"dev\":"
+
+[[mutant]]
+id = "DEP-6/dev-scope-not-inherited"
+rule = "DEP-6"
+old = "elif edge == \"dev\" or ps == \"dev\":"
+new = "elif ps == \"dev\":"
+
+[[mutant]]
+id = "DEP-6/proc-macro-scope-not-set"
+rule = "DEP-6"
+old = "        if proc_macro:\n            node.scope = \"proc-macro\""
+new = "        if False:\n            node.scope = \"proc-macro\""
+
+[[mutant]]
+id = "DEP-6/dependency-kind-build-ignored"
+rule = "DEP-6"
+old = "kind = \"build\" if \"build\" in stripped else (\"dev\" if \"dev\" in stripped else \"normal\")"
+new = "kind = \"dev\" if \"dev\" in stripped else \"normal\""
+
+[[mutant]]
+id = "DEP-6/dependency-kind-dev-ignored"
+rule = "DEP-6"
+old = "kind = \"build\" if \"build\" in stripped else (\"dev\" if \"dev\" in stripped else \"normal\")"
+new = "kind = \"build\" if \"build\" in stripped else \"normal\""
+
+[[mutant]]
+id = "DEP-6/build-script-attribute-ignored"
+rule = "DEP-6"
+old = "if isinstance(build, str):\n        return True"
+new = "if False:\n        return True"
+
+[[mutant]]
+id = "DEP-6/build-rs-by-name-ignored"
+rule = "DEP-6"
+old = "return \"build.rs\" in files"
+new = "return False"
+
+[[mutant]]
+id = "DEP-6/build-script-flag-inverted"
+rule = "DEP-6"
+old = "if info.has_build_script and not declared_bs:"
+new = "if info.has_build_script and declared_bs:"
+
+[[mutant]]
+id = "DEP-6/build-script-flag-entry-only"
+rule = "DEP-6"
+old = "(entry.build_script if entry is not None else False) or (exc.build_script if exc is not None else False)"
+new = "(entry.build_script if entry is not None else False)"
+
+[[mutant]]
+id = "DEP-6/build-script-flag-exception-only"
+rule = "DEP-6"
+old = "(entry.build_script if entry is not None else False) or (exc.build_script if exc is not None else False)"
+new = "(exc.build_script if exc is not None else False)"
+
+[[mutant]]
+id = "DEP-6/build-script-always-declared"
+rule = "DEP-6"
+old = "(entry.build_script if entry is not None else False) or (exc.build_script if exc is not None else False)"
+new = "True"
+
+[[mutant]]
+id = "DEP-6/build-edge-owner-not-recorded"
+rule = "DEP-6"
+old = "n.edge == \"build\" and not n.parent.is_path"
+new = "n.edge == \"normal\" and not n.parent.is_path"
+
+[[mutant]]
+id = "DEP-6/workspace-closure-without-dev-edges"
+rule = "DEP-6"
+old = "edges: str = \"normal,build,dev\""
+new = "edges: str = \"normal,build\""
+
+[[mutant]]
+id = "DEP-6/workspace-closure-without-build-edges"
+rule = "DEP-6"
+old = "edges: str = \"normal,build,dev\""
+new = "edges: str = \"normal,dev\""
+
+[[mutant]]
+id = "DEP-6/artifact-closure-without-build-edges"
+rule = "DEP-6"
+old = "edges=\"normal,build\","
+new = "edges=\"normal\","
+
+[[mutant]]
+id = "DEP-6/artifact-closure-with-dev-edges"
+rule = "DEP-6"
+old = "edges=\"normal,build\","
+new = "edges=\"normal,build,dev\","
+
+[[mutant]]
+id = "DEP-6/build-script-read-from-nothing"
+rule = "DEP-6"
+old = "info.has_build_script = src.has_build_script"
+new = "info.has_build_script = False"
+
+[[mutant]]
+id = "DEP-6/tree-parent-kind-not-applied"
+rule = "DEP-6"
+old = "stack[pdepth].current_kind = kind"
+new = "pass"
+
+[[mutant]]
+id = "DEP-8/ceiling-boundary"
+rule = "DEP-8"
+old = "if per_target and worst > art.ceiling:"
+new = "if per_target and worst >= art.ceiling:"
+
+[[mutant]]
+id = "DEP-8/ceiling-plus-one"
+rule = "DEP-8"
+old = "if per_target and worst > art.ceiling:"
+new = "if per_target and worst > art.ceiling + 1:"
+
+[[mutant]]
+id = "DEP-8/worst-target-is-min"
+rule = "DEP-8"
+old = "worst = max(per_target.values(), default=0)"
+new = "worst = min(per_target.values(), default=0)"
+
+[[mutant]]
+id = "DEP-8/count-is-off-by-one"
+rule = "DEP-8"
+old = "per_target[tgt] = len(third)"
+new = "per_target[tgt] = len(third) - 1"
+
+[[mutant]]
+id = "DEP-8/count-includes-first-party"
+rule = "DEP-8"
+old = "per_target[tgt] = len(third)"
+new = "per_target[tgt] = len(closure)"
+
+[[mutant]]
+id = "DEP-8/count-only-first-target"
+rule = "DEP-8"
+old = "        for tgt in root.targets:\n            try:\n                nodes = run_cargo_tree("
+new = "        for tgt in root.targets[:1]:\n            try:\n                nodes = run_cargo_tree("
+
+[[mutant]]
+id = "DEP-8/count-path-nodes"
+rule = "DEP-8"
+old = "closure = {_key(n) for n in nodes if not n.is_path}"
+new = "closure = {_key(n) for n in nodes}"
+
+[[mutant]]
+id = "DEP-8/count-path-nodes-third"
+rule = "DEP-8"
+old = "                for n in nodes\n                if not n.is_path and not published_first_party("
+new = "                for n in nodes\n                if not published_first_party("
+
+[[mutant]]
+id = "DEP-8/budget-package-ignored"
+rule = "DEP-8"
+old = "package=art.package,"
+new = "package=None,"
+
+[[mutant]]
+id = "DEP-8/budget-features-ignored"
+rule = "DEP-8"
+old = "features=art.features,"
+new = "features=None,"
+
+[[mutant]]
+id = "DEP-8/budget-no-default-features-ignored"
+rule = "DEP-8"
+old = "no_default_features=art.no_default_features,"
+new = "no_default_features=False,"
+
+[[mutant]]
+id = "DEP-8/budget-root-filter-dropped"
+rule = "DEP-8"
+old = "for art in [a for a in policy.artifacts if a.root == root.id]:"
+new = "for art in list(policy.artifacts):"
+
+[[mutant]]
+id = "DEP-8/budget-ceiling-above-baseline-allowed"
+rule = "DEP-8"
+old = "if art.ceiling > art.baseline:"
+new = "if art.ceiling > art.baseline + 1:"
+
+[[mutant]]
+id = "DEP-8/budget-ceiling-equal-refused"
+rule = "DEP-8"
+old = "if art.ceiling > art.baseline:"
+new = "if art.ceiling >= art.baseline:"
+
+[[mutant]]
+id = "DEP-8/budget-zero-ceiling-refused"
+rule = "DEP-8"
+old = "if art.ceiling < 0:"
+new = "if art.ceiling <= 0:"
+
+[[mutant]]
+id = "DEP-8/budget-negative-ceiling-allowed"
+rule = "DEP-8"
+old = "if art.ceiling < 0:"
+new = "if art.ceiling < -1:"
+
+[[mutant]]
+id = "DEP-8/budget-ruled-by-not-stripped"
+rule = "DEP-8"
+old = "ruled_by=_opt_str(a, \"ruled_by\", where).strip(),"
+new = "ruled_by=_opt_str(a, \"ruled_by\", where),"
+
+[[mutant]]
+id = "DEP-8/ratchet-raise-boundary"
+rule = "DEP-8"
+old = "if a.ceiling > o[\"ceiling\"]:"
+new = "if a.ceiling >= o[\"ceiling\"]:"
+
+[[mutant]]
+id = "DEP-8/ratchet-raise-by-two"
+rule = "DEP-8"
+old = "if a.ceiling > o[\"ceiling\"]:"
+new = "if a.ceiling > o[\"ceiling\"] + 1:"
+
+[[mutant]]
+id = "DEP-8/ratchet-privilege-any-change"
+rule = "DEP-8"
+old = "if o[\"privileged\"] and not a.privileged:"
+new = "if not a.privileged:"
+
+[[mutant]]
+id = "DEP-8/ratchet-privilege-never"
+rule = "DEP-8"
+old = "if o[\"privileged\"] and not a.privileged:"
+new = "if a.privileged and not o[\"privileged\"]:"
+
+[[mutant]]
+id = "DEP-8/ratchet-repoint-root-only"
+rule = "DEP-8"
+old = "if (a.root, a.package) != (o[\"root\"], o[\"package\"]):"
+new = "if a.root != o[\"root\"]:"
+
+[[mutant]]
+id = "DEP-8/ratchet-repoint-package-only"
+rule = "DEP-8"
+old = "if (a.root, a.package) != (o[\"root\"], o[\"package\"]):"
+new = "if a.package != o[\"package\"]:"
+
+[[mutant]]
+id = "DEP-8/ratchet-new-id-ruling-optional"
+rule = "DEP-8"
+old = "if not a.ruled_by:"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-8/ratchet-new-id-ruling-whitespace"
+rule = "DEP-8"
+old = "if not a.ruled_by:"
+new = "if a.ruled_by is None:"
+
+[[mutant]]
+id = "DEP-8/ratchet-option-shaped-ref-allowed"
+rule = "DEP-8"
+old = "if not base.strip() or base.startswith(\"-\"):"
+new = "if not base.strip():"
+
+[[mutant]]
+id = "DEP-8/ratchet-blank-ref-allowed"
+rule = "DEP-8"
+old = "if not base.strip() or base.startswith(\"-\"):"
+new = "if base.startswith(\"-\"):"
+
+[[mutant]]
+id = "DEP-8/ratchet-ref-without-commit-check"
+rule = "DEP-8"
+old = "proc = _git(top, \"rev-parse\", \"--verify\", \"--quiet\", \"--end-of-options\", f\"{base}^{{commit}}\")"
+new = "proc = _git(top, \"rev-parse\", \"--verify\", \"--quiet\", \"--end-of-options\", base)"
+
+[[mutant]]
+id = "DEP-8/ratchet-ref-without-end-of-options"
+rule = "DEP-8"
+old = "\"--verify\", \"--quiet\", \"--end-of-options\", f\"{base}^{{commit}}\""
+new = "\"--verify\", \"--quiet\", f\"{base}^{{commit}}\""
+
+[[mutant]]
+id = "DEP-8/ratchet-empty-answer-accepted"
+rule = "DEP-8"
+old = "if proc.returncode != 0 or not proc.stdout.strip():\n        raise PolicyError(f\"--base"
+new = "if proc.returncode != 0:\n        raise PolicyError(f\"--base"
+
+[[mutant]]
+id = "DEP-8/ratchet-absent-file-always"
+rule = "DEP-8"
+old = "if not proc.stdout.strip(\"\\0\"):"
+new = "if True:"
+
+[[mutant]]
+id = "DEP-8/ratchet-present-file-always-absent"
+rule = "DEP-8"
+old = "if not proc.stdout.strip(\"\\0\"):"
+new = "if proc.stdout.strip(\"\\0\"):"
+
+[[mutant]]
+id = "DEP-8/ratchet-public-compared-with-overlay-ids"
+rule = "DEP-8"
+old = "policy.policy_dir / \"budgets.toml\", [a for a in policy.artifacts if a.root not in overlay_roots], base, \"\""
+new = "policy.policy_dir / \"budgets.toml\", list(policy.artifacts), base, \"\""
+
+[[mutant]]
+id = "DEP-8/ratchet-overlay-compares-all"
+rule = "DEP-8"
+old = "mine = [a for a in policy.artifacts if a.root in set(ov.roots)]"
+new = "mine = list(policy.artifacts)"
+
+[[mutant]]
+id = "DEP-8/ratchet-overlays-skipped"
+rule = "DEP-8"
+old = "for ov in policy.overlays:\n        mine ="
+new = "for ov in []:\n        mine ="
+
+[[mutant]]
+id = "DEP-8/ratchet-problems-not-summed"
+rule = "DEP-8"
+old = "problems += _ratchet_budgets("
+new = "_ratchet_budgets("
+
+[[mutant]]
+id = "DEP-8/ratchet-exit-always-ok"
+rule = "DEP-8"
+old = "return EXIT_VIOLATIONS if problems else EXIT_OK\n\n\ndef build_parser"
+new = "return EXIT_OK\n\n\ndef build_parser"
+
+[[mutant]]
+id = "DEP-8/ratchet-old-budget-types-coerced"
+rule = "DEP-8"
+old = "\"ceiling\": _req(a, \"ceiling\", int, w),"
+new = "\"ceiling\": int(a.get(\"ceiling\", 0)),"
+
+[[mutant]]
+id = "DEP-8/ratchet-old-privileged-coerced"
+rule = "DEP-8"
+old = "\"privileged\": _bool(a, \"privileged\", w),"
+new = "\"privileged\": bool(a.get(\"privileged\", False)),"
+
+[[mutant]]
+id = "DEP-8/budget-baseline-bool-accepted"
+rule = "DEP-8"
+old = "or (isinstance(val, bool) and typ is int)"
+new = ""
+
+[[mutant]]
+id = "DEP-8/advisory-mode-blocks"
+rule = "DEP-8"
+old = "if all_findings and args.mode == \"strict\":"
+new = "if all_findings:"
+
+[[mutant]]
+id = "DEP-8/strict-exit-code-wrong"
+rule = "DEP-8"
+old = "if all_findings and args.mode == \"strict\":\n        return EXIT_VIOLATIONS"
+new = "if all_findings and args.mode == \"strict\":\n        return EXIT_ERROR"
+
+[[mutant]]
+id = "DEP-8/violations-exit-literal"
+rule = "DEP-8"
+old = "EXIT_VIOLATIONS = 1"
+new = "EXIT_VIOLATIONS = 3"
+
+[[mutant]]
+id = "DEP-8/error-exit-literal"
+rule = "DEP-8"
+old = "EXIT_ERROR = 2"
+new = "EXIT_ERROR = 4"
+
+[[mutant]]
+id = "DEP-8/ok-exit-literal"
+rule = "DEP-8"
+old = "EXIT_OK = 0"
+new = "EXIT_OK = 9"
+
+[[mutant]]
+id = "DEP-8/ratchet-removed-id-ignored"
+rule = "DEP-8"
+old = "for oid in sorted(set(old) - new_ids):"
+new = "for oid in sorted(set(old) & new_ids & set()):"
+
+[[mutant]]
+id = "DEP-8/ratchet-new-artifact-continue-dropped"
+rule = "DEP-8"
+old = "                problems.append(f\"{a.id} is new against {base} and carries no ruled_by; a new budget needs an explicit ruling (DEP-8)\")\n            continue"
+new = "                problems.append(f\"{a.id} is new against {base} and carries no ruled_by; a new budget needs an explicit ruling (DEP-8)\")"
+
+[[mutant]]
+id = "DEP-9/lock-presence-unchecked"
+rule = "DEP-9"
+old = "if not lock_path.is_file():"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-9/lock-error-uncaught-none"
+rule = "DEP-9"
+old = "if not isinstance(pkgs, list):\n        raise LockError"
+new = "if False:\n        raise LockError"
+
+[[mutant]]
+id = "DEP-9/lock-entry-not-table-passes"
+rule = "DEP-9"
+old = "if not isinstance(p, dict):\n            raise LockError"
+new = "if False:\n            raise LockError"
+
+[[mutant]]
+id = "DEP-9/lock-name-not-checked"
+rule = "DEP-9"
+old = "if not isinstance(name, str) or not isinstance(version, str):"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-9/lock-source-type-not-checked"
+rule = "DEP-9"
+old = "if source is not None and not isinstance(source, str):"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-9/lock-checksum-type-not-checked"
+rule = "DEP-9"
+old = "if checksum is not None and not isinstance(checksum, str):"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-9/target-length-boundary"
+rule = "DEP-9"
+old = "len(t) <= _TARGET_MAX_LEN"
+new = "len(t) < _TARGET_MAX_LEN"
+
+[[mutant]]
+id = "DEP-9/target-length-65"
+rule = "DEP-9"
+old = "_TARGET_MAX_LEN = 64"
+new = "_TARGET_MAX_LEN = 65"
+
+[[mutant]]
+id = "DEP-9/target-length-63"
+rule = "DEP-9"
+old = "_TARGET_MAX_LEN = 64"
+new = "_TARGET_MAX_LEN = 63"
+
+[[mutant]]
+id = "DEP-9/target-json-file-allowed"
+rule = "DEP-9"
+old = "and not t.endswith(\".json\")"
+new = ""
+
+[[mutant]]
+id = "DEP-9/target-matched-not-fullmatched"
+rule = "DEP-9"
+old = "_TARGET_RE.fullmatch(t) is not None"
+new = "_TARGET_RE.match(t) is not None"
+
+[[mutant]]
+id = "DEP-9/target-one-word-allowed"
+rule = "DEP-9"
+old = "(?:-{_WORD}){{1,3}}"
+new = "(?:-{_WORD}){{0,3}}"
+
+[[mutant]]
+id = "DEP-9/target-two-words-minimum"
+rule = "DEP-9"
+old = "(?:-{_WORD}){{1,3}}"
+new = "(?:-{_WORD}){{2,3}}"
+
+[[mutant]]
+id = "DEP-9/target-five-words-allowed"
+rule = "DEP-9"
+old = "(?:-{_WORD}){{1,3}}"
+new = "(?:-{_WORD}){{1,4}}"
+
+[[mutant]]
+id = "DEP-9/target-three-words-maximum"
+rule = "DEP-9"
+old = "(?:-{_WORD}){{1,3}}"
+new = "(?:-{_WORD}){{1,2}}"
+
+[[mutant]]
+id = "DEP-9/target-word-may-be-empty"
+rule = "DEP-9"
+old = "_WORD = r\"[a-z0-9_]+(?:\\.[a-z0-9_]+)*\""
+new = "_WORD = r\"[a-z0-9_]*(?:\\.[a-z0-9_]+)*\""
+
+[[mutant]]
+id = "DEP-9/target-dot-anywhere"
+rule = "DEP-9"
+old = "_WORD = r\"[a-z0-9_]+(?:\\.[a-z0-9_]+)*\""
+new = "_WORD = r\"[a-z0-9_.]+\""
+
+[[mutant]]
+id = "DEP-9/target-first-word-dot-refused"
+rule = "DEP-9"
+old = "_WORD = r\"[a-z0-9_]+(?:\\.[a-z0-9_]+)*\""
+new = "_WORD = r\"[a-z0-9_]+\""
+
+[[mutant]]
+id = "DEP-9/target-uppercase-allowed"
+rule = "DEP-9"
+old = "_WORD = r\"[a-z0-9_]+(?:\\.[a-z0-9_]+)*\""
+new = "_WORD = r\"[a-zA-Z0-9_]+(?:\\.[a-z0-9_]+)*\""
+
+[[mutant]]
+id = "DEP-9/target-repeats-allowed"
+rule = "DEP-9"
+old = "if len(set(targets)) != len(targets):"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-9/target-counted-triple-x86-linux-optional"
+rule = "DEP-9"
+old = "    \"x86_64-unknown-linux-gnu\",\n    \"aarch64-unknown-linux-gnu\","
+new = "    \"aarch64-unknown-linux-gnu\","
+
+[[mutant]]
+id = "DEP-9/target-counted-triple-arm-linux-optional"
+rule = "DEP-9"
+old = "    \"aarch64-unknown-linux-gnu\",\n    \"aarch64-apple-darwin\","
+new = "    \"aarch64-apple-darwin\","
+
+[[mutant]]
+id = "DEP-9/target-counted-triple-arm-macos-optional"
+rule = "DEP-9"
+old = "    \"aarch64-apple-darwin\",\n    \"x86_64-apple-darwin\","
+new = "    \"x86_64-apple-darwin\","
+
+[[mutant]]
+id = "DEP-9/target-counted-triple-x86-macos-optional"
+rule = "DEP-9"
+old = "    \"aarch64-apple-darwin\",\n    \"x86_64-apple-darwin\",\n)"
+new = "    \"aarch64-apple-darwin\",\n)"
+
+[[mutant]]
+id = "DEP-9/cargo-without-locked"
+rule = "DEP-9"
+old = "\"--manifest-path\", str(manifest), \"--locked\", \"--offline\"]"
+new = "\"--manifest-path\", str(manifest), \"--offline\"]"
+
+[[mutant]]
+id = "DEP-9/cargo-without-offline"
+rule = "DEP-9"
+old = "\"--manifest-path\", str(manifest), \"--locked\", \"--offline\"]"
+new = "\"--manifest-path\", str(manifest), \"--locked\"]"
+
+[[mutant]]
+id = "DEP-9/cargo-env-not-offline"
+rule = "DEP-9"
+old = "env[\"CARGO_NET_OFFLINE\"] = \"true\""
+new = "env[\"CARGO_NET_OFFLINE\"] = \"false\""
+
+[[mutant]]
+id = "DEP-9/cargo-env-offline-unset"
+rule = "DEP-9"
+old = "    env[\"CARGO_NET_OFFLINE\"] = \"true\"\n"
+new = ""
+
+[[mutant]]
+id = "DEP-9/cargo-runs-in-the-repository"
+rule = "DEP-9"
+old = "proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding=\"utf-8\")"
+new = "proc = subprocess.run(cmd, cwd=str(Path(manifest).parent), env=env, capture_output=True, text=True, encoding=\"utf-8\")"
+
+[[mutant]]
+id = "DEP-9/cargo-failure-ignored"
+rule = "DEP-9"
+old = "if proc.returncode != 0:\n        raise CargoError"
+new = "if False:\n        raise CargoError"
+
+[[mutant]]
+id = "DEP-9/cargo-target-detached-argument"
+rule = "DEP-9"
+old = "cmd.append(f\"--target={t}\")"
+new = "cmd += [\"--target\", t]"
+
+[[mutant]]
+id = "DEP-9/cargo-targets-only-first"
+rule = "DEP-9"
+old = "for t in targets:\n        cmd.append("
+new = "for t in targets[:1]:\n        cmd.append("
+
+[[mutant]]
+id = "DEP-9/cargo-dedupe-on"
+rule = "DEP-9"
+old = "\"--no-dedupe\", "
+new = ""
+
+[[mutant]]
+id = "DEP-9/cargo-no-default-features-dropped"
+rule = "DEP-9"
+old = "if no_default_features:\n        cmd.append(\"--no-default-features\")"
+new = "if False:\n        cmd.append(\"--no-default-features\")"
+
+[[mutant]]
+id = "DEP-9/cargo-features-dropped"
+rule = "DEP-9"
+old = "if features:\n        cmd += [\"-F\", \",\".join(features)]"
+new = "if False:\n        cmd += [\"-F\", \",\".join(features)]"
+
+[[mutant]]
+id = "DEP-9/cargo-workspace-dropped"
+rule = "DEP-9"
+old = "if workspace:\n        cmd.append(\"--workspace\")"
+new = "if False:\n        cmd.append(\"--workspace\")"
+
+[[mutant]]
+id = "DEP-9/cargo-package-dropped"
+rule = "DEP-9"
+old = "if package:\n        cmd += [\"-p\", package]"
+new = "if False:\n        cmd += [\"-p\", package]"
+
+[[mutant]]
+id = "DEP-9/cargo-vendor-dropped"
+rule = "DEP-9"
+old = "if vendor_dir is not None:\n        cmd += ["
+new = "if False:\n        cmd += ["
+
+[[mutant]]
+id = "DEP-9/cargo-target-guard-fullmatch-less"
+rule = "DEP-9"
+old = "if not _is_target(t):\n            raise PolicyError(f\"target {t[:80]!r} is not a plain target triple; refusing"
+new = "if False:\n            raise PolicyError(f\"target {t[:80]!r} is not a plain target triple; refusing"
+
+[[mutant]]
+id = "DEP-9/toml-errors-drop-syntax"
+rule = "DEP-9"
+old = "_TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError, RecursionError)"
+new = "_TOML_ERRORS = (UnicodeDecodeError, OSError, RecursionError)"
+
+[[mutant]]
+id = "DEP-9/toml-errors-drop-unicode"
+rule = "DEP-9"
+old = "_TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError, RecursionError)"
+new = "_TOML_ERRORS = (tomllib.TOMLDecodeError, OSError, RecursionError)"
+
+[[mutant]]
+id = "DEP-9/toml-errors-drop-os"
+rule = "DEP-9"
+old = "_TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError, RecursionError)"
+new = "_TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError)"
+
+[[mutant]]
+id = "DEP-9/toml-errors-drop-recursion"
+rule = "DEP-9"
+old = "_TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError, RecursionError)"
+new = "_TOML_ERRORS = (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError)"
+
+[[mutant]]
+id = "DEP-9/main-last-resort-exit-ok"
+rule = "DEP-9"
+old = "refusing (fail closed)\", file=sys.stderr)\n        return EXIT_ERROR"
+new = "refusing (fail closed)\", file=sys.stderr)\n        return EXIT_OK"
+
+[[mutant]]
+id = "DEP-9/main-policy-error-exit-violations"
+rule = "DEP-9"
+old = "print(f\"policy error: {exc}\", file=sys.stderr)\n        return EXIT_ERROR"
+new = "print(f\"policy error: {exc}\", file=sys.stderr)\n        return EXIT_VIOLATIONS"
+
+[[mutant]]
+id = "DEP-9/main-last-resort-drops-oserror"
+rule = "DEP-9"
+old = "except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:"
+new = "except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:"
+
+[[mutant]]
+id = "DEP-9/tree-parse-error-ignored"
+rule = "DEP-9"
+old = "raise RuntimeError(f\"unparseable cargo tree line: {raw!r}\")"
+new = "continue"
+
+[[mutant]]
+id = "DEP-9/artifact-closure-error-swallowed"
+rule = "DEP-9"
+old = "                findings.append(Finding(\"cargo-tree-failed\", root.id, f\"artifact {art.id} ({tgt}): {exc}\"))\n                continue"
+new = "                continue"
+
+[[mutant]]
+id = "DEP-9/lock-failure-continues"
+rule = "DEP-9"
+old = "        findings.append(Finding(\"lock-unreadable\", root.id, f\"{root.lock}: {exc}; refusing (fail closed)\"))\n        return RootResult(root, repo, crates, paths, counts, closures, edges, _dedupe(findings))"
+new = "        findings.append(Finding(\"lock-unreadable\", root.id, f\"{root.lock}: {exc}; refusing (fail closed)\"))\n        lock = []"
+
+[[mutant]]
+id = "DEP-9/dedupe-key-code-only"
+rule = "DEP-9"
+old = "k = (f.code, f.root, f.message)"
+new = "k = (f.code,)"
+
+[[mutant]]
+id = "DEP-9/dedupe-drops-everything"
+rule = "DEP-9"
+old = "if k not in seen:\n            seen.add(k)\n            out.append(f)"
+new = "if k not in seen:\n            seen.add(k)"
+
+[[mutant]]
+id = "DEP-9/repo-missing-not-reported"
+rule = "DEP-9"
+code = "repo-missing"
+old = "            all_findings.append(f)\n            report.append({\"root\": root.id, \"repo\": str(repo), \"findings\": [f.as_dict()]})"
+new = "            report.append({\"root\": root.id, \"repo\": str(repo), \"findings\": [f.as_dict()]})"
+
+[[mutant]]
+id = "DEP-9/manifest-unreadable-not-reported"
+rule = "DEP-9"
+old = "except _TOML_ERRORS as exc:\n            f.append(Finding(\"manifest-unreadable\", rid, f\"{rel}: {type(exc).__name__}: {exc}; refusing (fail closed)\"))\n            continue"
+new = "except _TOML_ERRORS as exc:\n            continue"
+
+[[mutant]]
+id = "DEP-9/check-all-skips-roots"
+rule = "DEP-9"
+old = "return [(r, r.overlay_repo if r.overlay_repo is not None else base / r.repo) for r in policy.roots.values()]"
+new = "return [(r, r.overlay_repo if r.overlay_repo is not None else base / r.repo) for r in list(policy.roots.values())[:1]]"
+
+[[mutant]]
+id = "CODEOWNERS/negation-is-a-pattern"
+rule = "CODEOWNERS"
+old = "if pattern.startswith(\"!\") or pattern.startswith(\"\\\\#\"):"
+new = "if pattern.startswith(\"\\\\#\"):"
+
+[[mutant]]
+id = "CODEOWNERS/escaped-hash-is-a-pattern"
+rule = "CODEOWNERS"
+old = "if pattern.startswith(\"!\") or pattern.startswith(\"\\\\#\"):"
+new = "if pattern.startswith(\"!\"):"
+
+[[mutant]]
+id = "CODEOWNERS/segment-characters-not-escaped"
+rule = "CODEOWNERS"
+old = "            out.append(re.escape(ch))"
+new = "            out.append(ch)"
+
+[[mutant]]
+id = "CODEOWNERS/star-crosses-slash"
+rule = "CODEOWNERS"
+old = "out.append(\"[^/]*\")"
+new = "out.append(\".*\")"
+
+[[mutant]]
+id = "CODEOWNERS/question-crosses-slash"
+rule = "CODEOWNERS"
+old = "out.append(\"[^/]\")"
+new = "out.append(\".\")"
+
+[[mutant]]
+id = "CODEOWNERS/leading-slash-ignored"
+rule = "CODEOWNERS"
+old = "anchored = pattern.startswith(\"/\")"
+new = "anchored = False"
+
+[[mutant]]
+id = "CODEOWNERS/inner-slash-does-not-anchor"
+rule = "CODEOWNERS"
+old = "    if \"/\" in body:\n        anchored = True\n"
+new = ""
+
+[[mutant]]
+id = "CODEOWNERS/double-star-tail-matches-dir-itself"
+rule = "CODEOWNERS"
+old = "parts.append(\"[^/].*\")"
+new = "parts.append(\".*\")"
+
+[[mutant]]
+id = "CODEOWNERS/double-star-middle-needs-a-dir"
+rule = "CODEOWNERS"
+old = "parts.append(\"(?:[^/]+/)*\")"
+new = "parts.append(\"(?:[^/]+/)+\")"
+
+[[mutant]]
+id = "CODEOWNERS/double-star-middle-one-dir-at-most"
+rule = "CODEOWNERS"
+old = "parts.append(\"(?:[^/]+/)*\")"
+new = "parts.append(\"(?:[^/]+/)?\")"
+
+[[mutant]]
+id = "CODEOWNERS/unanchored-pattern-anchored"
+rule = "CODEOWNERS"
+old = "parts = [\"^\"] if anchored else [\"^(?:[^/]+/)*\"]"
+new = "parts = [\"^\"]"
+
+[[mutant]]
+id = "CODEOWNERS/empty-segment-allowed"
+rule = "CODEOWNERS"
+old = "if seg == \"\":\n            return None"
+new = "if False:\n            return None"
+
+[[mutant]]
+id = "CODEOWNERS/question-mark-not-wild-tail"
+rule = "CODEOWNERS"
+old = "last_wild = \"*\" in seg or \"?\" in seg"
+new = "last_wild = \"*\" in seg"
+
+[[mutant]]
+id = "CODEOWNERS/wildcard-tail-ignores-strict"
+rule = "CODEOWNERS"
+old = "if last_wild and strict:"
+new = "if last_wild:"
+
+[[mutant]]
+id = "CODEOWNERS/wildcard-tail-always-strict"
+rule = "CODEOWNERS"
+old = "if last_wild and strict:"
+new = "if strict:"
+
+[[mutant]]
+id = "CODEOWNERS/dir-only-wildcard-tail-deep"
+rule = "CODEOWNERS"
+old = "tail = \"/[^/]+\" if dir_only else \"\""
+new = "tail = \"/.+\" if dir_only else \"\""
+
+[[mutant]]
+id = "CODEOWNERS/wildcard-file-tail-deep"
+rule = "CODEOWNERS"
+old = "tail = \"/[^/]+\" if dir_only else \"\""
+new = "tail = \"/[^/]+\" if dir_only else \"(?:/.+)?\""
+
+[[mutant]]
+id = "CODEOWNERS/dir-tail-allows-empty"
+rule = "CODEOWNERS"
+old = "tail = \"/.+\" if dir_only else \"(?:/.+)?\""
+new = "tail = \"(?:/.+)?\" if dir_only else \"(?:/.+)?\""
+
+[[mutant]]
+id = "CODEOWNERS/plain-name-owns-nothing-beneath"
+rule = "CODEOWNERS"
+old = "tail = \"/.+\" if dir_only else \"(?:/.+)?\""
+new = "tail = \"/.+\" if dir_only else \"\""
+
+[[mutant]]
+id = "CODEOWNERS/rule-with-owners-is-not-ownership"
+rule = "CODEOWNERS"
+old = "return bool(owners)"
+new = "return True"
+
+[[mutant]]
+id = "CODEOWNERS/rule-order-first-wins"
+rule = "CODEOWNERS"
+old = "for pattern, owners in reversed(rules):"
+new = "for pattern, owners in rules:"
+
+[[mutant]]
+id = "CODEOWNERS/grant-uses-broad-reading"
+rule = "CODEOWNERS"
+old = "if _codeowners_match(pattern, path, strict=True):"
+new = "if _codeowners_match(pattern, path, strict=False):"
+
+[[mutant]]
+id = "CODEOWNERS/broad-reading-never-un-owns"
+rule = "CODEOWNERS"
+old = "if _codeowners_match(pattern, path, strict=False) and not owners:"
+new = "if False:"
+
+[[mutant]]
+id = "CODEOWNERS/broad-reading-un-owns-even-with-owner"
+rule = "CODEOWNERS"
+old = "if _codeowners_match(pattern, path, strict=False) and not owners:"
+new = "if _codeowners_match(pattern, path, strict=False):"
+
+[[mutant]]
+id = "CODEOWNERS/unmatched-path-is-owned"
+rule = "CODEOWNERS"
+old = "            return False  # might un-own this file under the broad reading\n    return False"
+new = "            return False  # might un-own this file under the broad reading\n    return True"
+
+[[mutant]]
+id = "CODEOWNERS/match-is-prefix-not-whole"
+rule = "CODEOWNERS"
+old = "return rx is not None and rx.match(path.strip(\"/\")) is not None"
+new = "return rx is not None and rx.search(path.strip(\"/\")) is not None"
+
+[[mutant]]
+id = "CODEOWNERS/match-keeps-leading-slash"
+rule = "CODEOWNERS"
+old = "return rx is not None and rx.match(path.strip(\"/\")) is not None"
+new = "return rx is not None and rx.match(path) is not None"
+
+[[mutant]]
+id = "CODEOWNERS/probe-direct-file-dropped"
+rule = "CODEOWNERS"
+old = "return [base + \"Cargo.toml\", base + \"src/deps-check-probe/nested.rs\"]"
+new = "return [base + \"src/deps-check-probe/nested.rs\"]"
+
+[[mutant]]
+id = "CODEOWNERS/probe-nested-file-dropped"
+rule = "CODEOWNERS"
+old = "return [base + \"Cargo.toml\", base + \"src/deps-check-probe/nested.rs\"]"
+new = "return [base + \"Cargo.toml\"]"
+
+[[mutant]]
+id = "CODEOWNERS/real-member-files-not-checked"
+rule = "CODEOWNERS"
+old = "for p in [*_codeowners_probes(rel), *(files or [])])"
+new = "for p in [*_codeowners_probes(rel)])"
+
+[[mutant]]
+id = "CODEOWNERS/coverage-is-any-not-all"
+rule = "CODEOWNERS"
+old = "return all(codeowners_owns(rules, p) for p in"
+new = "return any(codeowners_owns(rules, p) for p in"
+
+[[mutant]]
+id = "CODEOWNERS/root-member-probe-prefix"
+rule = "CODEOWNERS"
+old = "base = \"\" if rel in (\".\", \"\") else rel.strip(\"/\") + \"/\""
+new = "base = \"\" if rel in (\".\",) else rel.strip(\"/\") + \"/\""
+
+[[mutant]]
+id = "CODEOWNERS/location-github-dir-ignored"
+rule = "CODEOWNERS"
+old = "CODEOWNERS_LOCATIONS = (\".github/CODEOWNERS\", \"CODEOWNERS\", \"docs/CODEOWNERS\")"
+new = "CODEOWNERS_LOCATIONS = (\"CODEOWNERS\", \"docs/CODEOWNERS\")"
+
+[[mutant]]
+id = "CODEOWNERS/location-root-ignored"
+rule = "CODEOWNERS"
+old = "CODEOWNERS_LOCATIONS = (\".github/CODEOWNERS\", \"CODEOWNERS\", \"docs/CODEOWNERS\")"
+new = "CODEOWNERS_LOCATIONS = (\".github/CODEOWNERS\", \"docs/CODEOWNERS\")"
+
+[[mutant]]
+id = "CODEOWNERS/location-docs-ignored"
+rule = "CODEOWNERS"
+old = "CODEOWNERS_LOCATIONS = (\".github/CODEOWNERS\", \"CODEOWNERS\", \"docs/CODEOWNERS\")"
+new = "CODEOWNERS_LOCATIONS = (\".github/CODEOWNERS\", \"CODEOWNERS\")"
+
+[[mutant]]
+id = "CODEOWNERS/location-first-wins-reversed"
+rule = "CODEOWNERS"
+old = "CODEOWNERS_LOCATIONS = (\".github/CODEOWNERS\", \"CODEOWNERS\", \"docs/CODEOWNERS\")"
+new = "CODEOWNERS_LOCATIONS = (\"docs/CODEOWNERS\", \"CODEOWNERS\", \".github/CODEOWNERS\")"
+
+[[mutant]]
+id = "CODEOWNERS/comments-are-patterns"
+rule = "CODEOWNERS"
+old = "line = line.split(\"#\", 1)[0].strip()"
+new = "line = line.strip()"
+
+[[mutant]]
+id = "CODEOWNERS/lines-not-stripped"
+rule = "CODEOWNERS"
+old = "line = line.split(\"#\", 1)[0].strip()"
+new = "line = line.split(\"#\", 1)[0]"
+
+[[mutant]]
+id = "CODEOWNERS/owners-dropped-from-rule"
+rule = "CODEOWNERS"
+old = "rules.append((parts[0], parts[1:]))"
+new = "rules.append((parts[0], parts[1:2]))"
+
+[[mutant]]
+id = "CODEOWNERS/owner-less-rule-has-owners"
+rule = "CODEOWNERS"
+old = "rules.append((parts[0], parts[1:]))"
+new = "rules.append((parts[0], parts[1:] or [\"@x\"]))"
+
+[[mutant]]
+id = "CODEOWNERS/member-walk-scans-skip-dirs"
+rule = "CODEOWNERS"
+old = "dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)\n        for name in sorted(filenames):\n            out.append"
+new = "dirnames[:] = sorted(dirnames)\n        for name in sorted(filenames):\n            out.append"
+
+[[mutant]]
+id = "CODEOWNERS/members-in-any-order-skipped"
+rule = "CODEOWNERS"
+old = "for rel_dir, name in sorted(root.first_party.items()):\n            if not codeowners_covers"
+new = "for rel_dir, name in sorted(root.first_party.items())[:1]:\n            if not codeowners_covers"
+
+[[mutant]]
+id = "FIRST-PARTY/listed-name-from-any-source"
+rule = "FIRST-PARTY"
+old = "if name not in policy.first_party_crates or node_source is not None:"
+new = "if name not in policy.first_party_crates:"
+
+[[mutant]]
+id = "FIRST-PARTY/any-name-from-crates-io"
+rule = "FIRST-PARTY"
+old = "if name not in policy.first_party_crates or node_source is not None:"
+new = "if node_source is not None:"
+
+[[mutant]]
+id = "FIRST-PARTY/lock-entry-not-required"
+rule = "FIRST-PARTY"
+old = "lp is not None\n        and lp.source in CRATES_IO_SOURCES"
+new = "lp.source in CRATES_IO_SOURCES"
+
+[[mutant]]
+id = "FIRST-PARTY/lock-source-not-crates-io"
+rule = "FIRST-PARTY"
+old = "lp is not None\n        and lp.source in CRATES_IO_SOURCES\n        and lp.checksum is not None"
+new = "lp is not None\n        and lp.checksum is not None"
+
+[[mutant]]
+id = "FIRST-PARTY/lock-checksum-not-required"
+rule = "FIRST-PARTY"
+old = "and lp.checksum is not None\n        and _LOCK_CHECKSUM_RE.fullmatch(lp.checksum) is not None"
+new = "and _LOCK_CHECKSUM_RE.fullmatch(lp.checksum or \"\") is not None"
+
+[[mutant]]
+id = "FIRST-PARTY/lock-checksum-shape-not-checked"
+rule = "FIRST-PARTY"
+old = "and lp.checksum is not None\n        and _LOCK_CHECKSUM_RE.fullmatch(lp.checksum) is not None"
+new = "and lp.checksum is not None"
+
+[[mutant]]
+id = "FIRST-PARTY/lock-checksum-63"
+rule = "FIRST-PARTY"
+old = "_LOCK_CHECKSUM_RE = re.compile(r\"[0-9a-f]{64}\")"
+new = "_LOCK_CHECKSUM_RE = re.compile(r\"[0-9a-f]{63,64}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/lock-checksum-uppercase"
+rule = "FIRST-PARTY"
+old = "_LOCK_CHECKSUM_RE = re.compile(r\"[0-9a-f]{64}\")"
+new = "_LOCK_CHECKSUM_RE = re.compile(r\"[0-9a-fA-F]{64}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-if-any-occurrence"
+rule = "FIRST-PARTY"
+old = "info.first_party = info.first_party and is_fp"
+new = "info.first_party = info.first_party or is_fp"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-last-occurrence"
+rule = "FIRST-PARTY"
+old = "info.first_party = info.first_party and is_fp"
+new = "info.first_party = is_fp"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-first-occurrence"
+rule = "FIRST-PARTY"
+old = "info.first_party = info.first_party and is_fp"
+new = "pass"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-never-counted-out"
+rule = "FIRST-PARTY"
+old = "per_target[tgt] = len(third)"
+new = "per_target[tgt] = len(closure)"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-name-from-lock-version"
+rule = "FIRST-PARTY"
+old = "is_fp = published_first_party(policy, n.name, n.source, lock_index.get(k, []))"
+new = "is_fp = published_first_party(policy, n.name, None, lock_index.get(k, []))"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-skips-native-ruling"
+rule = "FIRST-PARTY"
+old = "info.tier = \"T3\" if info.native_reasons else \"T0\"\n            return"
+new = "info.tier = \"T0\"\n            return"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-path-finding-without-name-check"
+rule = "FIRST-PARTY"
+old = "if bad and name in policy.first_party_crates:"
+new = "if bad:"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-published-checked-after-listing"
+rule = "FIRST-PARTY"
+old = "fpc = policy.first_party_crates.get(info.name)\n    if fpc is not None:"
+new = "fpc = None\n    if fpc is not None:"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-matched-not-fullmatched"
+rule = "FIRST-PARTY"
+old = "if not _CRATE_NAME_RE.fullmatch(name):"
+new = "if not _CRATE_NAME_RE.match(name):"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-spelling-not-normalised"
+rule = "FIRST-PARTY"
+old = "norm = name.replace(\"_\", \"-\")"
+new = "norm = name"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-spelling-case"
+rule = "FIRST-PARTY"
+old = "spelled[norm] = name"
+new = "pass"
+
+[[mutant]]
+id = "FIRST-PARTY/repo-private-needs-slug"
+rule = "FIRST-PARTY"
+old = "if repo != FIRST_PARTY_PRIVATE_REPO and not _REPO_SLUG_RE.fullmatch(repo):"
+new = "if not _REPO_SLUG_RE.fullmatch(repo):"
+
+[[mutant]]
+id = "FIRST-PARTY/repo-slug-never-checked"
+rule = "FIRST-PARTY"
+old = "if repo != FIRST_PARTY_PRIVATE_REPO and not _REPO_SLUG_RE.fullmatch(repo):"
+new = "if False:"
+
+[[mutant]]
+id = "FIRST-PARTY/repo-slug-matched-not-fullmatched"
+rule = "FIRST-PARTY"
+old = "not _REPO_SLUG_RE.fullmatch(repo):\n            raise PolicyError(\n                f\"{where}: repo"
+new = "not _REPO_SLUG_RE.match(repo):\n            raise PolicyError(\n                f\"{where}: repo"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-prefix-accepted"
+rule = "FIRST-PARTY"
+old = "if team != FIRST_PARTY_OWNER_TEAM:"
+new = "if not team.startswith(FIRST_PARTY_OWNER_TEAM[:10]):"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-constant"
+rule = "FIRST-PARTY"
+old = "FIRST_PARTY_OWNER_TEAM = \"github:slash-builder:crates\""
+new = "FIRST_PARTY_OWNER_TEAM = \"github:slash-builder:crate\""
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-list-optional-checked-late"
+rule = "FIRST-PARTY"
+old = "if os.path.lexists(policy_dir / FIRST_PARTY_FILE):"
+new = "if (policy_dir / FIRST_PARTY_FILE).is_file():"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-in-deny-list-by-version"
+rule = "FIRST-PARTY"
+old = "if e.name not in policy.first_party_crates:\n            allow[(e.name, e.version)] = \"T1 Foundation\""
+new = "if True:\n            allow[(e.name, e.version)] = \"T1 Foundation\""
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-not-allowed-by-name"
+rule = "FIRST-PARTY"
+old = "if name not in first_party:\n            lines.append("
+new = "if False:\n            lines.append("
+
+[[mutant]]
+id = "FIRST-PARTY/exception-for-first-party-in-deny"
+rule = "FIRST-PARTY"
+old = "if x.name not in policy.first_party_crates:\n            allow.setdefault"
+new = "if True:\n            allow.setdefault"
+
+[[mutant]]
+id = "FIRST-PARTY/online-404-is-retried"
+rule = "FIRST-PARTY"
+old = "if exc.code == 404:"
+new = "if exc.code == 403:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-429-not-retried"
+rule = "FIRST-PARTY"
+old = "if exc.code == 429 or exc.code >= 500:"
+new = "if exc.code >= 500:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-5xx-not-retried"
+rule = "FIRST-PARTY"
+old = "if exc.code == 429 or exc.code >= 500:"
+new = "if exc.code == 429:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-500-boundary"
+rule = "FIRST-PARTY"
+old = "exc.code >= 500:"
+new = "exc.code > 500:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-body-cap-boundary"
+rule = "FIRST-PARTY"
+old = "if len(body) > 1_000_000:"
+new = "if len(body) >= 1_000_000:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-body-read-short"
+rule = "FIRST-PARTY"
+old = "body = resp.read(1_000_001)"
+new = "body = resp.read(1_000_000)"
+
+[[mutant]]
+id = "FIRST-PARTY/online-recursion-uncaught"
+rule = "FIRST-PARTY"
+old = "except (ValueError, RecursionError):"
+new = "except ValueError:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-login-substring"
+rule = "FIRST-PARTY"
+old = "t.get(\"login\") == c.owner_team and"
+new = "c.owner_team in str(t.get(\"login\")) and"
+
+[[mutant]]
+id = "FIRST-PARTY/online-failure-exit-ok"
+rule = "FIRST-PARTY"
+old = "return EXIT_VIOLATIONS if failed else EXIT_OK\n\n\ndef _git"
+new = "return EXIT_OK\n\n\ndef _git"
+
+[[mutant]]
+id = "FIRST-PARTY/online-failures-uncounted"
+rule = "FIRST-PARTY"
+old = "            failed += 1\n            continue"
+new = "            continue"
+
+[[mutant]]
+id = "FIRST-PARTY/online-redirects-followed"
+rule = "FIRST-PARTY"
+old = "def redirect_request(self, *args, **kwargs):  # an API answer that redirects is not an answer\n        return None"
+new = "def redirect_request(self, *args, **kwargs):  # an API answer that redirects is not an answer\n        return super().redirect_request(*args, **kwargs)"
+
+[[mutant]]
+id = "FIRST-PARTY/online-name-not-quoted"
+rule = "FIRST-PARTY"
+old = "quote(name, safe='')"
+new = "quote(name)"
+
+[[mutant]]
+id = "FIRST-PARTY/online-http-anywhere"
+rule = "FIRST-PARTY"
+old = "if u.scheme != \"https\" and not (u.scheme == \"http\" and loopback):"
+new = "if u.scheme not in (\"https\", \"http\"):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-loopback-by-prefix"
+rule = "FIRST-PARTY"
+old = "loopback = u.hostname in (\"127.0.0.1\", \"localhost\", \"::1\")"
+new = "loopback = bool(u.hostname and u.hostname.startswith((\"127.\", \"localhost\", \"::1\")))"
+
+[[mutant]]
+id = "FIRST-PARTY/online-loopback-drops-v6"
+rule = "FIRST-PARTY"
+old = "loopback = u.hostname in (\"127.0.0.1\", \"localhost\", \"::1\")"
+new = "loopback = u.hostname in (\"127.0.0.1\", \"localhost\")"
+
+[[mutant]]
+id = "FIRST-PARTY/online-loopback-drops-localhost"
+rule = "FIRST-PARTY"
+old = "loopback = u.hostname in (\"127.0.0.1\", \"localhost\", \"::1\")"
+new = "loopback = u.hostname in (\"127.0.0.1\", \"::1\")"
+
+[[mutant]]
+id = "FIRST-PARTY/online-url-with-credentials"
+rule = "FIRST-PARTY"
+old = "if not u.hostname or u.username or u.password or u.query or u.fragment:"
+new = "if not u.hostname or u.query or u.fragment:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-url-with-query"
+rule = "FIRST-PARTY"
+old = "if not u.hostname or u.username or u.password or u.query or u.fragment:"
+new = "if not u.hostname or u.username or u.password or u.fragment:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-url-with-fragment"
+rule = "FIRST-PARTY"
+old = "if not u.hostname or u.username or u.password or u.query or u.fragment:"
+new = "if not u.hostname or u.username or u.password or u.query:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-url-without-host"
+rule = "FIRST-PARTY"
+old = "if not u.hostname or u.username or u.password or u.query or u.fragment:"
+new = "if u.username or u.password or u.query or u.fragment:"
+
+[[mutant]]
+id = "FIRST-PARTY/online-retries-off-by-one"
+rule = "FIRST-PARTY"
+old = "for attempt in range(retries + 1):"
+new = "for attempt in range(retries):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-no-network-error-retry"
+rule = "FIRST-PARTY"
+old = "last = f\"unreachable ({type(exc).__name__})\"\n            continue"
+new = "last = f\"unreachable ({type(exc).__name__})\"\n            raise RuntimeError(last) from None"
+
+[[mutant]]
+id = "OVERLAY/forbidden-foundation"
+rule = "OVERLAY"
+old = "OVERLAY_FORBIDDEN = (\"foundation.toml\", \"exceptions.toml\", \"native.toml\", FIRST_PARTY_FILE)"
+new = "OVERLAY_FORBIDDEN = (\"exceptions.toml\", \"native.toml\", FIRST_PARTY_FILE)"
+
+[[mutant]]
+id = "OVERLAY/forbidden-exceptions"
+rule = "OVERLAY"
+old = "OVERLAY_FORBIDDEN = (\"foundation.toml\", \"exceptions.toml\", \"native.toml\", FIRST_PARTY_FILE)"
+new = "OVERLAY_FORBIDDEN = (\"foundation.toml\", \"native.toml\", FIRST_PARTY_FILE)"
+
+[[mutant]]
+id = "OVERLAY/forbidden-native"
+rule = "OVERLAY"
+old = "OVERLAY_FORBIDDEN = (\"foundation.toml\", \"exceptions.toml\", \"native.toml\", FIRST_PARTY_FILE)"
+new = "OVERLAY_FORBIDDEN = (\"foundation.toml\", \"exceptions.toml\", FIRST_PARTY_FILE)"
+
+[[mutant]]
+id = "OVERLAY/forbidden-first-party"
+rule = "OVERLAY"
+old = "OVERLAY_FORBIDDEN = (\"foundation.toml\", \"exceptions.toml\", \"native.toml\", FIRST_PARTY_FILE)"
+new = "OVERLAY_FORBIDDEN = (\"foundation.toml\", \"exceptions.toml\", \"native.toml\")"
+
+[[mutant]]
+id = "OVERLAY/forbidden-checked-through-symlink"
+rule = "OVERLAY"
+old = "if os.path.lexists(d / name):\n            raise PolicyError(\n                f\"{where}: carries"
+new = "if (d / name).exists():\n            raise PolicyError(\n                f\"{where}: carries"
+
+[[mutant]]
+id = "OVERLAY/optional-skip-symlink-allowed"
+rule = "OVERLAY"
+old = "OVERLAY_OPTIONAL = (\"skip.toml\",)"
+new = "OVERLAY_OPTIONAL = ()"
+
+[[mutant]]
+id = "OVERLAY/skip-file-checked-with-exists"
+rule = "OVERLAY"
+old = "if os.path.lexists(d / \"skip.toml\"):"
+new = "if (d / \"skip.toml\").exists():"
+
+[[mutant]]
+id = "OVERLAY/overlay-symlink-check-after-resolve"
+rule = "OVERLAY"
+old = "if os.path.islink(arg):"
+new = "if os.path.islink(arg.resolve()):"
+
+[[mutant]]
+id = "OVERLAY/overlay-dir-name-case"
+rule = "OVERLAY"
+old = "if d.name != OVERLAY_DIRNAME:"
+new = "if d.name.lower() != OVERLAY_DIRNAME:"
+
+[[mutant]]
+id = "OVERLAY/overlay-dir-name-unresolved"
+rule = "OVERLAY"
+old = "d = arg.resolve()"
+new = "d = Path(os.path.abspath(arg))"
+
+[[mutant]]
+id = "OVERLAY/path-backslash-kept"
+rule = "OVERLAY"
+old = "v = value.strip().replace(\"\\\\\", \"/\")"
+new = "v = value.strip()"
+
+[[mutant]]
+id = "OVERLAY/path-not-stripped"
+rule = "OVERLAY"
+old = "v = value.strip().replace(\"\\\\\", \"/\")"
+new = "v = value.replace(\"\\\\\", \"/\")"
+
+[[mutant]]
+id = "OVERLAY/path-control-boundary-space"
+rule = "OVERLAY"
+old = "if any(ord(c) < 32 for c in v):\n        raise PolicyError(f\"{where}: {value!r} contains"
+new = "if any(ord(c) <= 32 for c in v):\n        raise PolicyError(f\"{where}: {value!r} contains"
+
+[[mutant]]
+id = "OVERLAY/path-control-boundary-31"
+rule = "OVERLAY"
+old = "if any(ord(c) < 32 for c in v):\n        raise PolicyError(f\"{where}: {value!r} contains"
+new = "if any(ord(c) < 31 for c in v):\n        raise PolicyError(f\"{where}: {value!r} contains"
+
+[[mutant]]
+id = "OVERLAY/path-empty-allowed"
+rule = "OVERLAY"
+old = "if not v or v.startswith(\"/\") or"
+new = "if v.startswith(\"/\") or"
+
+[[mutant]]
+id = "OVERLAY/path-absolute-allowed"
+rule = "OVERLAY"
+old = "if not v or v.startswith(\"/\") or"
+new = "if not v or"
+
+[[mutant]]
+id = "OVERLAY/path-drive-prefix-allowed"
+rule = "OVERLAY"
+old = "or re.match(r\"^[A-Za-z]:\", v) or"
+new = "or"
+
+[[mutant]]
+id = "OVERLAY/path-drive-prefix-uppercase-only"
+rule = "OVERLAY"
+old = "re.match(r\"^[A-Za-z]:\", v)"
+new = "re.match(r\"^[A-Z]:\", v)"
+
+[[mutant]]
+id = "OVERLAY/path-parent-segment-allowed"
+rule = "OVERLAY"
+old = "or \"..\" in v.split(\"/\"):"
+new = "or False:"
+
+[[mutant]]
+id = "OVERLAY/path-parent-only-first-segment"
+rule = "OVERLAY"
+old = "\"..\" in v.split(\"/\")"
+new = "\"..\" in v.split(\"/\")[:1]"
+
+[[mutant]]
+id = "OVERLAY/path-keys-manifest-only"
+rule = "OVERLAY"
+old = "for key in (\"manifest\", \"lock\"):"
+new = "for key in (\"manifest\",):"
+
+[[mutant]]
+id = "OVERLAY/path-keys-lock-only"
+rule = "OVERLAY"
+old = "for key in (\"manifest\", \"lock\"):"
+new = "for key in (\"lock\",):"
+
+[[mutant]]
+id = "OVERLAY/first-party-path-unchecked"
+rule = "OVERLAY"
+old = "_own_repo_path(m[\"path\"], f\"{w} first_party[{j}] path\")"
+new = "pass"
+
+[[mutant]]
+id = "OVERLAY/first-party-path-needs-dict"
+rule = "OVERLAY"
+old = "if isinstance(m, dict) and \"path\" in m:"
+new = "if isinstance(m, dict):"
+
+[[mutant]]
+id = "OVERLAY/repo-key-case-kept"
+rule = "OVERLAY"
+old = "return slug.lower().removesuffix(\".git\")"
+new = "return slug.removesuffix(\".git\")"
+
+[[mutant]]
+id = "OVERLAY/repo-key-suffix-kept"
+rule = "OVERLAY"
+old = "return slug.lower().removesuffix(\".git\")"
+new = "return slug.lower()"
+
+[[mutant]]
+id = "OVERLAY/manifest-key-case-kept"
+rule = "OVERLAY"
+old = "return posixpath.normpath(manifest.strip().replace(\"\\\\\", \"/\")).lower()"
+new = "return posixpath.normpath(manifest.strip().replace(\"\\\\\", \"/\"))"
+
+[[mutant]]
+id = "OVERLAY/manifest-key-not-normalised"
+rule = "OVERLAY"
+old = "return posixpath.normpath(manifest.strip().replace(\"\\\\\", \"/\")).lower()"
+new = "return manifest.strip().replace(\"\\\\\", \"/\").lower()"
+
+[[mutant]]
+id = "OVERLAY/manifest-key-backslash-kept"
+rule = "OVERLAY"
+old = "return posixpath.normpath(manifest.strip().replace(\"\\\\\", \"/\")).lower()"
+new = "return posixpath.normpath(manifest.strip()).lower()"
+
+[[mutant]]
+id = "OVERLAY/manifest-key-not-stripped"
+rule = "OVERLAY"
+old = "return posixpath.normpath(manifest.strip().replace(\"\\\\\", \"/\")).lower()"
+new = "return posixpath.normpath(manifest.replace(\"\\\\\", \"/\")).lower()"
+
+[[mutant]]
+id = "OVERLAY/slug-second-part-may-be-empty"
+rule = "OVERLAY"
+old = "_REPO_SLUG_RE = re.compile(r\"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\")"
+new = "_REPO_SLUG_RE = re.compile(r\"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]*\")"
+
+[[mutant]]
+id = "OVERLAY/slug-first-part-may-start-with-dot"
+rule = "OVERLAY"
+old = "_REPO_SLUG_RE = re.compile(r\"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\")"
+new = "_REPO_SLUG_RE = re.compile(r\"[A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\")"
+
+[[mutant]]
+id = "OVERLAY/slug-may-hold-more-slashes"
+rule = "OVERLAY"
+old = "_REPO_SLUG_RE = re.compile(r\"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\")"
+new = "_REPO_SLUG_RE = re.compile(r\"[A-Za-z0-9][A-Za-z0-9._/-]*\")"
+
+[[mutant]]
+id = "OVERLAY/slug-matched-not-fullmatched"
+rule = "OVERLAY"
+old = "if not _REPO_SLUG_RE.fullmatch(root.repo):"
+new = "if not _REPO_SLUG_RE.match(root.repo):"
+
+[[mutant]]
+id = "OVERLAY/public-root-check-vs-merged-roots"
+rule = "OVERLAY"
+old = "if root.id in public_roots:\n            raise PolicyError(f\"{w}: root id"
+new = "if root.id in public_roots and False:\n            raise PolicyError(f\"{w}: root id"
+
+[[mutant]]
+id = "OVERLAY/duplicate-id-only-against-public"
+rule = "OVERLAY"
+old = "if root.id in roots or any(root.id == x.id for x in own):"
+new = "if any(root.id == x.id for x in own):"
+
+[[mutant]]
+id = "OVERLAY/duplicate-id-only-inside-overlay"
+rule = "OVERLAY"
+old = "if root.id in roots or any(root.id == x.id for x in own):"
+new = "if root.id in roots:"
+
+[[mutant]]
+id = "OVERLAY/repo-claim-exact-compare"
+rule = "OVERLAY"
+old = "if _repo_key(x.repo) == _repo_key(root.repo)), None)"
+new = "if x.repo == root.repo), None)"
+
+[[mutant]]
+id = "OVERLAY/repo-claim-only-public"
+rule = "OVERLAY"
+old = "clash = next((x.id for x in roots.values() if"
+new = "clash = next((x.id for x in public_roots.values() if"
+
+[[mutant]]
+id = "OVERLAY/workspace-key-repo-not-normalised"
+rule = "OVERLAY"
+old = "mk = (_repo_key(root.repo), _manifest_key(root.manifest))"
+new = "mk = (root.repo, _manifest_key(root.manifest))"
+
+[[mutant]]
+id = "OVERLAY/workspace-key-manifest-not-normalised"
+rule = "OVERLAY"
+old = "mk = (_repo_key(root.repo), _manifest_key(root.manifest))"
+new = "mk = (_repo_key(root.repo), root.manifest)"
+
+[[mutant]]
+id = "OVERLAY/workspace-key-manifest-only"
+rule = "OVERLAY"
+old = "mk = (_repo_key(root.repo), _manifest_key(root.manifest))"
+new = "mk = (_manifest_key(root.manifest),)"
+
+[[mutant]]
+id = "OVERLAY/workspace-not-recorded"
+rule = "OVERLAY"
+old = "own_manifests[mk] = root.id"
+new = "pass"
+
+[[mutant]]
+id = "OVERLAY/overlay-repo-not-recorded"
+rule = "OVERLAY"
+old = "root.overlay_repo = d.parent"
+new = "pass"
+
+[[mutant]]
+id = "OVERLAY/overlay-dir-not-recorded"
+rule = "OVERLAY"
+old = "root.overlay_dir = d"
+new = "pass"
+
+[[mutant]]
+id = "OVERLAY/overlay-root-wrong-repo"
+rule = "OVERLAY"
+old = "root.overlay_repo = d.parent"
+new = "root.overlay_repo = d"
+
+[[mutant]]
+id = "OVERLAY/overlay-roots-not-registered"
+rule = "OVERLAY"
+old = "for r in own:\n        roots[r.id] = r"
+new = "for r in own[:1]:\n        roots[r.id] = r"
+
+[[mutant]]
+id = "OVERLAY/overlay-artifacts-not-merged"
+rule = "OVERLAY"
+old = "artifacts.extend(new_arts)"
+new = "pass"
+
+[[mutant]]
+id = "OVERLAY/artifact-id-not-recorded"
+rule = "OVERLAY"
+old = "seen_art.add(art.id)\n        new_arts.append(art)"
+new = "new_arts.append(art)"
+
+[[mutant]]
+id = "OVERLAY/public-roots-alias-merged"
+rule = "OVERLAY"
+old = "public_roots = dict(roots)  # public skip"
+new = "public_roots = roots  # public skip"
+
+[[mutant]]
+id = "OVERLAY/own-roots-from-public-only"
+rule = "OVERLAY"
+old = "if art.root not in own_ids:"
+new = "if art.root not in roots:"
+
+[[mutant]]
+id = "OVERLAY/own-skip-roots-from-public"
+rule = "OVERLAY"
+old = "if entry_.root not in own_ids:"
+new = "if entry_.root not in roots:"
+
+[[mutant]]
+id = "OVERLAY/skip-for-public-root-allowed"
+rule = "OVERLAY"
+old = "if entry_.root in public_roots:\n                raise PolicyError(f\"{w}: root {entry_.root!r} is a public-registry root; an overlay cannot add a skip to it\")"
+new = "if False:\n                raise PolicyError(f\"{w}: root {entry_.root!r} is a public-registry root; an overlay cannot add a skip to it\")"
+
+[[mutant]]
+id = "OVERLAY/overlay-without-roots-allowed"
+rule = "OVERLAY"
+old = "if not own:\n        raise"
+new = "if False:\n        raise"
+
+[[mutant]]
+id = "OVERLAY/overlay-roots-first-only-first-party"
+rule = "OVERLAY"
+old = "for j, m in enumerate(r.get(\"first_party\", []) if isinstance(r.get(\"first_party\"), list) else []):"
+new = "for j, m in enumerate((r.get(\"first_party\", []) if isinstance(r.get(\"first_party\"), list) else [])[:1]):"
+
+[[mutant]]
+id = "OVERLAY/all-resolves-overlay-from-src-root"
+rule = "OVERLAY"
+old = "return [(r, r.overlay_repo if r.overlay_repo is not None else base / r.repo) for r in policy.roots.values()]"
+new = "return [(r, base / r.repo) for r in policy.roots.values()]"
+
+[[mutant]]
+id = "OVERLAY/root-checked-against-any-repo"
+rule = "OVERLAY"
+old = "if r.overlay_repo is not None and r.overlay_repo.resolve() != repo:\n            raise"
+new = "if False:\n            raise"
+
+[[mutant]]
+id = "OVERLAY/overlay-roots-of-this-repo-not-inferred"
+rule = "OVERLAY"
+old = "mine = [r for r in policy.roots.values() if r.overlay_repo is not None and r.overlay_repo.resolve() == repo]"
+new = "mine = []"
+
+[[mutant]]
+id = "OVERLAY/inference-picks-overlay-roots-by-remote"
+rule = "OVERLAY"
+old = "if r.overlay_repo is None and remote.rstrip(\"/\").removesuffix(\".git\").endswith(r.repo):"
+new = "if remote.rstrip(\"/\").removesuffix(\".git\").endswith(r.repo):"
+
+[[mutant]]
+id = "OVERLAY/inference-picks-overlay-roots-by-name"
+rule = "OVERLAY"
+old = "if r.overlay_repo is None and repo.name == r.repo.rsplit(\"/\", 1)[-1]:"
+new = "if repo.name == r.repo.rsplit(\"/\", 1)[-1]:"
+
+[[mutant]]
+id = "OVERLAY/remote-suffix-kept"
+rule = "OVERLAY"
+old = "remote.rstrip(\"/\").removesuffix(\".git\").endswith(r.repo)"
+new = "remote.rstrip(\"/\").endswith(r.repo)"
+
+[[mutant]]
+id = "OVERLAY/remote-slash-kept"
+rule = "OVERLAY"
+old = "remote.rstrip(\"/\").removesuffix(\".git\").endswith(r.repo)"
+new = "remote.removesuffix(\".git\").endswith(r.repo)"
+
+[[mutant]]
+id = "OVERLAY/remote-not-inferred"
+rule = "OVERLAY"
+old = "remote = subprocess.run(\n            [\"git\", \"-C\", str(repo), \"remote\", \"get-url\", \"origin\"], capture_output=True, text=True, check=False\n        ).stdout.strip()"
+new = "remote = \"\""
+
+[[mutant]]
+id = "OVERLAY/generate-deny-overlay-path-unresolved"
+rule = "OVERLAY"
+old = "if policy.overlays and out.resolve() == DEFAULT_DENY_PATH.resolve():"
+new = "if policy.overlays and out == DEFAULT_DENY_PATH:"
+
+[[mutant]]
+id = "OVERLAY/generate-deny-overlay-always-refused"
+rule = "OVERLAY"
+old = "if policy.overlays and out.resolve() == DEFAULT_DENY_PATH.resolve():"
+new = "if policy.overlays:"
+
+[[mutant]]
+id = "OVERLAY/generate-deny-overlay-never-refused"
+rule = "OVERLAY"
+old = "if policy.overlays and out.resolve() == DEFAULT_DENY_PATH.resolve():"
+new = "if False:"
+
+[[mutant]]
+id = "OVERLAY/overlay-ratchet-not-in-its-repo"
+rule = "OVERLAY"
+old = "_ratchet_budgets(ov.dir / \"budgets.toml\", mine, base,"
+new = "_ratchet_budgets(policy.policy_dir / \"budgets.toml\", mine, base,"
+
+[[mutant]]
+id = "POLICY/bool-accepted-as-int"
+rule = "POLICY"
+old = "or (isinstance(val, bool) and typ is int)"
+new = ""
+
+[[mutant]]
+id = "POLICY/bool-key-coerced"
+rule = "POLICY"
+old = "if not isinstance(val, bool):\n        raise PolicyError(f\"{where}: key '{key}' must be a boolean"
+new = "if False:\n        raise PolicyError(f\"{where}: key '{key}' must be a boolean"
+
+[[mutant]]
+id = "POLICY/control-boundary-space"
+rule = "POLICY"
+old = "if isinstance(value, str) and any(ord(c) < 32 for c in value):"
+new = "if isinstance(value, str) and any(ord(c) <= 32 for c in value):"
+
+[[mutant]]
+id = "POLICY/control-boundary-31"
+rule = "POLICY"
+old = "if isinstance(value, str) and any(ord(c) < 32 for c in value):"
+new = "if isinstance(value, str) and any(ord(c) < 31 for c in value):"
+
+[[mutant]]
+id = "POLICY/control-only-strings"
+rule = "POLICY"
+old = "if isinstance(value, str) and any(ord(c) < 32 for c in value):"
+new = "if any(ord(c) < 32 for c in str(value)):"
+
+[[mutant]]
+id = "POLICY/checksum-prefix-match"
+rule = "POLICY"
+old = "re.fullmatch(r\"[0-9a-f]{64}\", val)"
+new = "re.match(r\"[0-9a-f]{64}\", val)"
+
+[[mutant]]
+id = "POLICY/checksum-63-accepted"
+rule = "POLICY"
+old = "re.fullmatch(r\"[0-9a-f]{64}\", val)"
+new = "re.fullmatch(r\"[0-9a-f]{63,64}\", val)"
+
+[[mutant]]
+id = "POLICY/checksum-uppercase-accepted"
+rule = "POLICY"
+old = "re.fullmatch(r\"[0-9a-f]{64}\", val)"
+new = "re.fullmatch(r\"[0-9a-fA-F]{64}\", val)"
+
+[[mutant]]
+id = "POLICY/scopes-empty-accepted"
+rule = "POLICY"
+old = "if bad or not scopes:"
+new = "if bad:"
+
+[[mutant]]
+id = "POLICY/scopes-unknown-accepted"
+rule = "POLICY"
+old = "if bad or not scopes:"
+new = "if not scopes:"
+
+[[mutant]]
+id = "POLICY/scope-names-widened"
+rule = "POLICY"
+old = "SCOPES = (\"runtime\", \"build\", \"proc-macro\", \"dev\")"
+new = "SCOPES = (\"runtime\", \"build\", \"proc-macro\", \"dev\", \"test\")"
+
+[[mutant]]
+id = "POLICY/date-string-not-parsed"
+rule = "POLICY"
+old = "return _dt.date.fromisoformat(val)"
+new = "return _dt.date.fromisoformat(val[:10])"
+
+[[mutant]]
+id = "POLICY/date-datetime-accepted"
+rule = "POLICY"
+old = "if isinstance(val, _dt.date) and not isinstance(val, _dt.datetime):"
+new = "if isinstance(val, _dt.date):"
+
+[[mutant]]
+id = "POLICY/unknown-keys-accepted"
+rule = "POLICY"
+old = "extra = set(table) - allowed\n    if extra:"
+new = "extra = set()\n    if extra:"
+
+[[mutant]]
+id = "POLICY/unknown-top-level-key-foundation"
+rule = "POLICY"
+old = "_only(found_doc, {\"schema\", \"crate\"}, \"foundation.toml\")"
+new = "_only(found_doc, {\"schema\", \"crate\", \"x\"}, \"foundation.toml\")"
+
+[[mutant]]
+id = "POLICY/schema-version-unchecked"
+rule = "POLICY"
+old = "if data.get(\"schema\") != SCHEMA:"
+new = "if False:"
+
+[[mutant]]
+id = "POLICY/schema-version-2"
+rule = "POLICY"
+old = "SCHEMA = 1"
+new = "SCHEMA = 2"
+
+[[mutant]]
+id = "POLICY/array-of-tables-unchecked"
+rule = "POLICY"
+old = "if not isinstance(val, list) or not all(isinstance(t, dict) for t in val):"
+new = "if not isinstance(val, list):"
+
+[[mutant]]
+id = "POLICY/array-of-tables-list-unchecked"
+rule = "POLICY"
+old = "if not isinstance(val, list) or not all(isinstance(t, dict) for t in val):"
+new = "if not all(isinstance(t, dict) for t in val):"
+
+[[mutant]]
+id = "POLICY/str-list-items-unchecked"
+rule = "POLICY"
+old = "if not isinstance(val, list) or not all(isinstance(v, str) for v in val):"
+new = "if not isinstance(val, list):"
+
+[[mutant]]
+id = "POLICY/str-list-default-shared"
+rule = "POLICY"
+old = "return list(default)"
+new = "return default"
+
+[[mutant]]
+id = "POLICY/req-type-unchecked"
+rule = "POLICY"
+old = "if not isinstance(val, typ) or (isinstance(val, bool) and typ is int):"
+new = "if (isinstance(val, bool) and typ is int):"
+
+[[mutant]]
+id = "POLICY/opt-str-type-unchecked"
+rule = "POLICY"
+old = "if not isinstance(val, str):\n        raise PolicyError(f\"{where}: key '{key}' must be a string\")"
+new = "if False:\n        raise PolicyError(f\"{where}: key '{key}' must be a string\")"
+
+[[mutant]]
+id = "POLICY/root-first-party-entry-not-table"
+rule = "POLICY"
+old = "if not isinstance(m, dict):\n            raise PolicyError(f\"{w2}"
+new = "if False:\n            raise PolicyError(f\"{w2}"
+
+[[mutant]]
+id = "POLICY/root-first-party-path-not-normalised"
+rule = "POLICY"
+old = "p = _norm_rel(_req(m, \"path\", str, w2))"
+new = "p = _req(m, \"path\", str, w2)"
+
+[[mutant]]
+id = "POLICY/norm-rel-backslash-kept"
+rule = "POLICY"
+old = "p = p.strip().replace(\"\\\\\", \"/\").strip(\"/\")"
+new = "p = p.strip().strip(\"/\")"
+
+[[mutant]]
+id = "POLICY/norm-rel-slash-kept"
+rule = "POLICY"
+old = "p = p.strip().replace(\"\\\\\", \"/\").strip(\"/\")"
+new = "p = p.strip().replace(\"\\\\\", \"/\")"
+
+[[mutant]]
+id = "POLICY/norm-rel-empty-not-dot"
+rule = "POLICY"
+old = "return p or \".\""
+new = "return p"
+
+[[mutant]]
+id = "POLICY/norm-rel-not-stripped"
+rule = "POLICY"
+old = "p = p.strip().replace(\"\\\\\", \"/\").strip(\"/\")"
+new = "p = p.replace(\"\\\\\", \"/\").strip(\"/\")"
+
+[[mutant]]
+id = "POLICY/artifact-control-chars-in-package"
+rule = "POLICY"
+old = "for key in (\"package\", \"id\", \"root\"):"
+new = "for key in (\"id\", \"root\"):"
+
+[[mutant]]
+id = "POLICY/artifact-control-chars-in-id"
+rule = "POLICY"
+old = "for key in (\"package\", \"id\", \"root\"):"
+new = "for key in (\"package\", \"root\"):"
+
+[[mutant]]
+id = "POLICY/artifact-control-chars-in-root"
+rule = "POLICY"
+old = "for key in (\"package\", \"id\", \"root\"):"
+new = "for key in (\"package\", \"id\"):"
+
+[[mutant]]
+id = "POLICY/artifact-control-chars-in-features"
+rule = "POLICY"
+old = "_no_control(feat, f\"{where} features\")"
+new = "pass"
+
+[[mutant]]
+id = "POLICY/artifact-note-type-unchecked"
+rule = "POLICY"
+old = "_opt_str(a, \"note\", where)"
+new = "pass"
+
+[[mutant]]
+id = "POLICY/exception-reason-whitespace"
+rule = "POLICY"
+old = "reason = _req(x, \"reason\", str, where).strip()\n        if not reason:\n            raise PolicyError(f\"{where}: reason must not be empty\")\n        root = "
+new = "reason = _req(x, \"reason\", str, where)\n        if not reason:\n            raise PolicyError(f\"{where}: reason must not be empty\")\n        root = "
+
+[[mutant]]
+id = "POLICY/patch-reason-whitespace"
+rule = "POLICY"
+old = "reason = _req(x, \"reason\", str, where).strip()\n        if not reason:\n            raise PolicyError(f\"{where}: reason must not be empty\")\n        patches.append("
+new = "reason = _req(x, \"reason\", str, where)\n        if not reason:\n            raise PolicyError(f\"{where}: reason must not be empty\")\n        patches.append("
+
+[[mutant]]
+id = "POLICY/native-reason-key-for-deny"
+rule = "POLICY"
+old = "allowed_keys = {\"name\", \"reason\", \"versions\", \"forbid_build_dependencies\", \"forbid_features\"} if kind == \"allow\" else {\"name\", \"reason\", \"versions\"}"
+new = "allowed_keys = {\"name\", \"reason\", \"versions\", \"forbid_build_dependencies\", \"forbid_features\"}"
+
+[[mutant]]
+id = "POLICY/native-deny-forbid-keys-read"
+rule = "POLICY"
+old = "forbid_build_dependencies=_str_list(n, \"forbid_build_dependencies\", where, default=[]) if kind == \"allow\" else [],"
+new = "forbid_build_dependencies=_str_list(n, \"forbid_build_dependencies\", where, default=[]),"
+
+[[mutant]]
+id = "POLICY/exception-per-artifact-empty"
+rule = "POLICY"
+old = "if not arts:\n            raise PolicyError(f\"{where}: an exception is per artifact"
+new = "if False:\n            raise PolicyError(f\"{where}: an exception is per artifact"
+
+[[mutant]]
+id = "POLICY/exception-root-unchecked"
+rule = "POLICY"
+old = "if root not in roots:\n            raise PolicyError(f\"{where}: unknown root {root!r}\")\n        arts"
+new = "if False:\n            raise PolicyError(f\"{where}: unknown root {root!r}\")\n        arts"
+
+[[mutant]]
+id = "POLICY/skip-root-unchecked"
+rule = "POLICY"
+old = "if entry_.root not in roots:\n            raise PolicyError(f\"{where}: unknown root {entry_.root!r}\")"
+new = "if False:\n            raise PolicyError(f\"{where}: unknown root {entry_.root!r}\")"
+
+[[mutant]]
+id = "POLICY/exception-allowed-features-dropped"
+rule = "POLICY"
+old = "allowed_features=_str_list(x, \"allowed_features\", where) if \"allowed_features\" in x else None,"
+new = "allowed_features=None,"
+
+[[mutant]]
+id = "POLICY/foundation-allowed-features-dropped"
+rule = "POLICY"
+old = "af = _str_list(c, \"allowed_features\", where)"
+new = "af = None"
+
+[[mutant]]
+id = "POLICY/foundation-duplicate-key-version-only"
+rule = "POLICY"
+old = "key = (e.name, e.version)\n        if key in foundation:"
+new = "key = (e.name, e.version)\n        if False:"
+
+[[mutant]]
+id = "POLICY/foundation-key-name-only"
+rule = "POLICY"
+old = "foundation[key] = e"
+new = "foundation[(e.name, \"\")] = e"
+
+[[mutant]]
+id = "POLICY/detect-defaults-always"
+rule = "POLICY"
+old = "_str_list(detect, \"build_dependencies\", \"native.toml [detect]\", default=list(DEFAULT_NATIVE_BUILD_DEPS))"
+new = "list(DEFAULT_NATIVE_BUILD_DEPS)"
+
+[[mutant]]
+id = "POLICY/detect-extensions-ignored"
+rule = "POLICY"
+old = "native_source_extensions=_str_list(detect, \"source_extensions\", \"native.toml [detect]\", default=[]),"
+new = "native_source_extensions=[],"
+
+[[mutant]]
+id = "POLICY/detect-unknown-key"
+rule = "POLICY"
+old = "_only(detect, {\"build_dependencies\", \"source_extensions\"}, \"native.toml [detect]\")"
+new = "_only(detect, {\"build_dependencies\", \"source_extensions\", \"x\"}, \"native.toml [detect]\")"
+
+[[mutant]]
+id = "POLICY/public-roots-validated-with-overlays"
+rule = "POLICY"
+old = "public_roots = dict(roots)  # public skip"
+new = "public_roots = {}  # public skip"
+
+[[mutant]]
+id = "POLICY/first-party-entry-key"
+rule = "POLICY"
+old = "_only(c, {\"name\", \"repo\", \"owner_team\"}, where)"
+new = "_only(c, {\"name\", \"repo\", \"owner_team\", \"x\"}, where)"
+
+[[mutant]]
+id = "POLICY/roots-entry-key"
+rule = "POLICY"
+old = "_only(r, {\"id\", \"repo\", \"manifest\", \"lock\", \"targets\", \"first_party\", \"measured_at\"}, where)"
+new = "_only(r, {\"id\", \"repo\", \"manifest\", \"lock\", \"targets\", \"first_party\", \"measured_at\", \"x\"}, where)"
+
+[[mutant]]
+id = "POLICY/skip-entry-key"
+rule = "POLICY"
+old = "_only(s, {\"name\", \"version\", \"root\", \"reason\", \"expires\"}, where)"
+new = "_only(s, {\"name\", \"version\", \"root\", \"reason\", \"expires\", \"x\"}, where)"
+
+[[mutant]]
+id = "POLICY/artifact-entry-key"
+rule = "POLICY"
+old = "{\"id\", \"root\", \"package\", \"features\", \"no_default_features\", \"privileged\", \"baseline\", \"ceiling\", \"note\", \"ruled_by\"},"
+new = "{\"id\", \"root\", \"package\", \"features\", \"no_default_features\", \"privileged\", \"baseline\", \"ceiling\", \"note\", \"ruled_by\", \"x\"},"
+
+[[mutant]]
+id = "POLICY/foundation-entry-key"
+rule = "POLICY"
+old = "{\"name\", \"version\", \"checksum\", \"scopes\", \"build_script\", \"allowed_features\", \"reason\", \"owner\"},"
+new = "{\"name\", \"version\", \"checksum\", \"scopes\", \"build_script\", \"allowed_features\", \"reason\", \"owner\", \"x\"},"
+
+[[mutant]]
+id = "POLICY/exception-entry-key"
+rule = "POLICY"
+old = "{\"name\", \"version\", \"checksum\", \"root\", \"artifacts\", \"scopes\", \"build_script\", \"allowed_features\", \"reason\", \"expires\", \"ruled_by\"},"
+new = "{\"name\", \"version\", \"checksum\", \"root\", \"artifacts\", \"scopes\", \"build_script\", \"allowed_features\", \"reason\", \"expires\", \"ruled_by\", \"x\"},"
+
+[[mutant]]
+id = "POLICY/patch-entry-key"
+rule = "POLICY"
+old = "_only(x, {\"root\", \"manifest\", \"package\", \"reason\", \"expires\", \"ruled_by\"}, where)"
+new = "_only(x, {\"root\", \"manifest\", \"package\", \"reason\", \"expires\", \"ruled_by\", \"x\"}, where)"
+
+[[mutant]]
+id = "GENERATE-DENY/drift-never-reported"
+rule = "GENERATE-DENY"
+old = "if current != text:"
+new = "if False:"
+
+[[mutant]]
+id = "GENERATE-DENY/drift-exit-code"
+rule = "GENERATE-DENY"
+old = "            print(f\"\\n{out} has drifted from policy/; run generate-deny and commit\", file=sys.stderr)\n            return EXIT_VIOLATIONS"
+new = "            print(f\"\\n{out} has drifted from policy/; run generate-deny and commit\", file=sys.stderr)\n            return EXIT_OK"
+
+[[mutant]]
+id = "GENERATE-DENY/missing-file-is-current"
+rule = "GENERATE-DENY"
+old = "current = out.read_text(encoding=\"utf-8\") if out.is_file() else \"\""
+new = "current = out.read_text(encoding=\"utf-8\") if out.is_file() else text"
+
+[[mutant]]
+id = "GENERATE-DENY/multiple-versions-warn"
+rule = "GENERATE-DENY"
+old = "'multiple-versions = \"deny\"'"
+new = "'multiple-versions = \"warn\"'"
+
+[[mutant]]
+id = "GENERATE-DENY/wildcards-warn"
+rule = "GENERATE-DENY"
+old = "'wildcards = \"deny\"'"
+new = "'wildcards = \"warn\"'"
+
+[[mutant]]
+id = "GENERATE-DENY/unknown-registry-warn"
+rule = "GENERATE-DENY"
+old = "'unknown-registry = \"deny\"'"
+new = "'unknown-registry = \"warn\"'"
+
+[[mutant]]
+id = "GENERATE-DENY/unknown-git-warn"
+rule = "GENERATE-DENY"
+old = "'unknown-git = \"deny\"'"
+new = "'unknown-git = \"warn\"'"
+
+[[mutant]]
+id = "GENERATE-DENY/executables-allowed"
+rule = "GENERATE-DENY"
+old = "'executables = \"deny\"'"
+new = "'executables = \"allow\"'"
+
+[[mutant]]
+id = "GENERATE-DENY/git-allowed"
+rule = "GENERATE-DENY"
+old = "\"allow-git = []\","
+new = "\"allow-git = [\\\"https://github.com/x/y\\\"]\","
+
+[[mutant]]
+id = "GENERATE-DENY/registry-index-changed"
+rule = "GENERATE-DENY"
+old = "f'allow-registry = [\"{CRATES_IO_INDEX}\"]',"
+new = "f'allow-registry = [\"{CRATES_IO_INDEX}\", \"https://example.invalid/index\"]',"
+
+[[mutant]]
+id = "GENERATE-DENY/wildcard-paths-denied"
+rule = "GENERATE-DENY"
+old = "\"allow-wildcard-paths = true\","
+new = "\"allow-wildcard-paths = false\","
+
+[[mutant]]
+id = "GENERATE-DENY/workspace-build-scripts-included"
+rule = "GENERATE-DENY"
+old = "\"include-workspace = false\","
+new = "\"include-workspace = true\","
+
+[[mutant]]
+id = "GENERATE-DENY/build-dependencies-included"
+rule = "GENERATE-DENY"
+old = "\"include-dependencies = false\","
+new = "\"include-dependencies = true\","
+
+[[mutant]]
+id = "GENERATE-DENY/all-features-on"
+rule = "GENERATE-DENY"
+old = "\"all-features = false\","
+new = "\"all-features = true\","
+
+[[mutant]]
+id = "GENERATE-DENY/targets-all-roots"
+rule = "GENERATE-DENY"
+old = "targets = sorted({t for r in policy.roots.values() for t in r.targets})"
+new = "targets = sorted({t for r in list(policy.roots.values())[:1] for t in r.targets})"
+
+[[mutant]]
+id = "GENERATE-DENY/first-party-members-not-allowed"
+rule = "GENERATE-DENY"
+old = "first_party = sorted({n for r in policy.roots.values() for n in r.first_party.values()})"
+new = "first_party = []"
+
+[[mutant]]
+id = "GENERATE-DENY/skip-names-allowed-by-version"
+rule = "GENERATE-DENY"
+old = "if name in skipped_names:\n            lines.append("
+new = "if False:\n            lines.append("
+
+[[mutant]]
+id = "GENERATE-DENY/exceptions-not-allowed"
+rule = "GENERATE-DENY"
+old = "for x in policy.exceptions:\n        if x.name not in policy.first_party_crates:"
+new = "for x in []:\n        if x.name not in policy.first_party_crates:"
+
+[[mutant]]
+id = "GENERATE-DENY/build-scripts-from-foundation-all"
+rule = "GENERATE-DENY"
+old = "{(e.name, e.version) for e in policy.foundation.values() if e.build_script}"
+new = "{(e.name, e.version) for e in policy.foundation.values()}"
+
+[[mutant]]
+id = "GENERATE-DENY/build-scripts-from-exceptions-dropped"
+rule = "GENERATE-DENY"
+old = "| {(x.name, x.version) for x in policy.exceptions if x.build_script}"
+new = ""
+
+[[mutant]]
+id = "GENERATE-DENY/native-deny-patterns-listed"
+rule = "GENERATE-DENY"
+old = "if any(ch in r.name for ch in \"*?[\"):"
+new = "if False:"
+
+[[mutant]]
+id = "GENERATE-DENY/native-deny-ignored"
+rule = "GENERATE-DENY"
+old = "for r in sorted(policy.native_deny, key=lambda r: r.name):"
+new = "for r in []:"
+
+[[mutant]]
+id = "GENERATE-DENY/reason-quote-unescaped"
+rule = "GENERATE-DENY"
+old = "return s.replace(\"\\\\\", \"\\\\\\\\\").replace('\"', '\\\\\"')"
+new = "return s.replace(\"\\\\\", \"\\\\\\\\\")"
+
+[[mutant]]
+id = "GENERATE-DENY/reason-backslash-unescaped"
+rule = "GENERATE-DENY"
+old = "return s.replace(\"\\\\\", \"\\\\\\\\\").replace('\"', '\\\\\"')"
+new = "return s.replace('\"', '\\\\\"')"
+
+[[mutant]]
+id = "GENERATE-DENY/skip-reason-of-first-entry"
+rule = "GENERATE-DENY"
+old = "reason = \"{_esc(entries[0].reason)} ({where})\""
+new = "reason = \"{_esc(entries[-1].reason)} ({where})\""
+
+[[mutant]]
+id = "GENERATE-DENY/skip-roots-sorted-away"
+rule = "GENERATE-DENY"
+old = "where = \"; \".join(f\"{s.root} until {s.expires.isoformat()}\" for s in sorted(entries, key=lambda s: s.root))"
+new = "where = \"; \".join(f\"{s.root} until {s.expires.isoformat()}\" for s in entries[:1])"
+
+[[mutant]]
+id = "GENERATE-DENY/deny-file-newline"
+rule = "GENERATE-DENY"
+old = "    return \"\\n\".join(lines)\n\n\ndef _esc"
+new = "    return \"\\n\".join(lines).rstrip(\"\\n\")\n\n\ndef _esc"
+
+[[mutant]]
+id = "GENERATE-DENY/versions-unsorted"
+rule = "GENERATE-DENY"
+old = "vers = sorted(by_name[name])"
+new = "vers = by_name[name][::-1]"
+
+[[mutant]]
+id = "GENERATE-DENY/write-skips-parent-dir"
+rule = "GENERATE-DENY"
+old = "out.parent.mkdir(parents=True, exist_ok=True)\n    out.write_text(text, encoding=\"utf-8\")"
+new = "out.write_text(text, encoding=\"utf-8\")"
+
+[[mutant]]
+id = "CLI/bom-blocking-only-tree"
+rule = "CLI"
+old = "f.code in (\"cargo-tree-failed\", \"lock-missing\")"
+new = "f.code in (\"cargo-tree-failed\",)"
+
+[[mutant]]
+id = "CLI/bom-exit-always-ok"
+rule = "CLI"
+old = "return EXIT_VIOLATIONS if blocking else EXIT_OK\n\n\n# ----"
+new = "return EXIT_OK\n\n\n# ----"
+
+[[mutant]]
+id = "CLI/bom-hash-algorithm"
+rule = "CLI"
+old = "\"alg\": \"SHA-256\""
+new = "\"alg\": \"SHA-1\""
+
+[[mutant]]
+id = "CLI/bom-spec-version"
+rule = "CLI"
+old = "\"specVersion\": \"1.5\","
+new = "\"specVersion\": \"1.4\","
+
+[[mutant]]
+id = "CLI/bom-serial-not-content-derived"
+rule = "CLI"
+old = "uuid.uuid5(uuid.NAMESPACE_URL, 'deps-check:' + digest)"
+new = "uuid.uuid4()"
+
+[[mutant]]
+id = "CLI/bom-scope-optional-for-runtime"
+rule = "CLI"
+old = "\"scope\": \"required\" if \"runtime\" in info.scopes else \"optional\","
+new = "\"scope\": \"optional\","
+
+[[mutant]]
+id = "CLI/bom-timestamp-without-epoch"
+rule = "CLI"
+old = "if sde and sde.isdigit():"
+new = "if True:"
+
+[[mutant]]
+id = "CLI/bom-purl-version"
+rule = "CLI"
+old = "return f\"pkg:cargo/{name}@{version}\""
+new = "return f\"pkg:cargo/{name}\""
+
+[[mutant]]
+id = "CLI/root-id-unknown-accepted"
+rule = "CLI"
+old = "if args.root not in policy.roots:\n            raise"
+new = "if False:\n            raise"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-65-chars"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,63}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-63-chars"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-may-start-with-digit"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-glob-allowed"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_*?-]{0,62}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-may-end-with-dash"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9_-])?"
+
+[[mutant]]
+id = "FIRST-PARTY/crate-name-one-letter-refused"
+rule = "FIRST-PARTY"
+old = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])?"
+new = "[a-z](?:[a-z0-9_-]{0,62}[a-z0-9])"
+
+[[mutant]]
+id = "FIRST-PARTY/first-party-file-optional-ignored"
+rule = "FIRST-PARTY"
+old = "first_party_crates, first_party_owners = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))"
+new = "first_party_crates, first_party_owners = {}, None"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-never-loaded"
+rule = "FIRST-PARTY"
+old = "first_party_crates, first_party_owners = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))"
+new = "first_party_crates, first_party_owners = _parse_first_party(_load_toml(policy_dir / FIRST_PARTY_FILE))[0], None"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-teams-from-users"
+rule = "FIRST-PARTY"
+old = "teams=_owner_list(doc, \"allowed_owner_teams\", _OWNER_TEAM_RE, \"team login (github:<org>:<team>)\"),"
+new = "teams=_owner_list(doc, \"allowed_owner_users\", _OWNER_USER_RE, \"team login (github:<org>:<team>)\"),"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-users-from-teams"
+rule = "FIRST-PARTY"
+old = "users=_owner_list(doc, \"allowed_owner_users\", _OWNER_USER_RE, \"user login\"),"
+new = "users=_owner_list(doc, \"allowed_owner_teams\", _OWNER_USER_RE, \"user login\"),"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-key-optional"
+rule = "FIRST-PARTY"
+old = "    if key not in doc:\n        raise PolicyError(f\"{where}: missing;"
+new = "    if key not in doc and False:\n        raise PolicyError(f\"{where}: missing;"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-items-unchecked"
+rule = "FIRST-PARTY"
+old = "if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):"
+new = "if not isinstance(raw, list):"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-list-unchecked"
+rule = "FIRST-PARTY"
+old = "if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):"
+new = "if not all(isinstance(x, str) for x in raw):"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-login-matched-not-fullmatched"
+rule = "FIRST-PARTY"
+old = "if not shape.fullmatch(login):"
+new = "if not shape.match(login):"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-duplicates-allowed"
+rule = "FIRST-PARTY"
+old = "        if login in seen:\n            raise"
+new = "        if False:\n            raise"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-allowlist-returns-a-copy-of-nothing"
+rule = "FIRST-PARTY"
+old = "    return tuple(raw)"
+new = "    return tuple(raw[:1])"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-39-chars-org"
+rule = "FIRST-PARTY"
+old = "[a-z0-9][a-z0-9-]{0,38}:"
+new = "[a-z0-9][a-z0-9-]{0,39}:"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-team-65"
+rule = "FIRST-PARTY"
+old = "[a-z0-9][a-z0-9_-]{0,63}\")"
+new = "[a-z0-9][a-z0-9_-]{0,64}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-uppercase"
+rule = "FIRST-PARTY"
+old = "r\"github:[a-z0-9]"
+new = "r\"github:[a-zA-Z0-9]"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-other-provider"
+rule = "FIRST-PARTY"
+old = "r\"github:[a-z0-9]"
+new = "r\"[a-z]+:[a-z0-9]"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-login-team-part-starts-with-dash"
+rule = "FIRST-PARTY"
+old = "[a-z0-9][a-z0-9_-]{0,63}\")"
+new = "[a-z0-9_-]{0,63}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-user-login-39-chars"
+rule = "FIRST-PARTY"
+old = "(?:[a-z0-9-]{0,37}[a-z0-9])?"
+new = "(?:[a-z0-9-]{0,38}[a-z0-9])?"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-user-login-ends-with-dash"
+rule = "FIRST-PARTY"
+old = "(?:[a-z0-9-]{0,37}[a-z0-9])?"
+new = "(?:[a-z0-9-]{0,37}[a-z0-9-])?"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-user-login-may-be-empty"
+rule = "FIRST-PARTY"
+old = "_OWNER_USER_RE = re.compile(r\"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\")"
+new = "_OWNER_USER_RE = re.compile(r\"(?:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)?\")"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-must-be-allowlisted"
+rule = "FIRST-PARTY"
+old = "        if team not in owners.teams:\n            raise"
+new = "        if False:\n            raise"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-team-checked-against-users"
+rule = "FIRST-PARTY"
+old = "if team not in owners.teams:"
+new = "if team not in owners.users:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-prefix"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or not any(login.startswith(a) for a in allowed):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-substring"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or not any(a in login for a in allowed):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-suffix"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or not any(login.endswith(a) for a in allowed):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-stripped"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or login.strip() not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-lowercased"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif not isinstance(login, str) or login.lower() not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-login-not-a-string-passes"
+rule = "FIRST-PARTY"
+old = "elif not isinstance(login, str) or login not in allowed:"
+new = "elif isinstance(login, str) and login not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-kind-unchecked"
+rule = "FIRST-PARTY"
+old = "if o.get(\"kind\") != kind:"
+new = "if False:"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-kind-prefix"
+rule = "FIRST-PARTY"
+old = "if o.get(\"kind\") != kind:"
+new = "if not str(o.get(\"kind\")).startswith(kind):"
+
+[[mutant]]
+id = "FIRST-PARTY/allowlist-kind-both-checked-as-elif"
+rule = "FIRST-PARTY"
+old = "        elif not isinstance(login, str) or login not in allowed:"
+new = "        if not isinstance(login, str) or login not in allowed:"
+
+[[mutant]]
+id = "FIRST-PARTY/owner-problem-login-shown-without-type"
+rule = "FIRST-PARTY"
+old = "shown = login if isinstance(login, str) else \"<no login>\""
+new = "shown = str(login)"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-must-be-among-the-owners"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if False:"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-login-only"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(t.get(\"login\") == c.owner_team for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-kind-only"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(t.get(\"kind\") == \"team\" for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-by-prefix"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(str(t.get(\"login\")).startswith(c.owner_team) and t.get(\"kind\") == \"team\" for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-by-substring"
+rule = "FIRST-PARTY"
+old = "if not any(t.get(\"login\") == c.owner_team and t.get(\"kind\") == \"team\" for t in teams):"
+new = "if not any(c.owner_team in str(t.get(\"login\")) and t.get(\"kind\") == \"team\" for t in teams):"
+
+[[mutant]]
+id = "FIRST-PARTY/own-team-problem-not-first"
+rule = "FIRST-PARTY"
+old = "problems.insert(0, f\"not owned by {c.owner_team}\")"
+new = "problems.append(f\"not owned by {c.owner_team}\")"
+
+[[mutant]]
+id = "FIRST-PARTY/user-problems-dropped"
+rule = "FIRST-PARTY"
+old = "problems += user_problems"
+new = "pass"
+
+[[mutant]]
+id = "FIRST-PARTY/team-problems-dropped"
+rule = "FIRST-PARTY"
+old = "team_logins, problems = _owner_problems(teams, \"team\", allow.teams)"
+new = "team_logins, problems = _owner_problems(teams, \"team\", allow.teams)[0], []"
+
+[[mutant]]
+id = "FIRST-PARTY/users-checked-against-teams"
+rule = "FIRST-PARTY"
+old = "user_logins, user_problems = _owner_problems(users, \"user\", allow.users)"
+new = "user_logins, user_problems = _owner_problems(users, \"user\", allow.teams)"
+
+[[mutant]]
+id = "FIRST-PARTY/users-never-asked"
+rule = "FIRST-PARTY"
+old = "            users = _owner_users(base, c.name, args.timeout, args.retries, args.delay)"
+new = "            users = []"
+
+[[mutant]]
+id = "FIRST-PARTY/users-asked-for-teams-endpoint"
+rule = "FIRST-PARTY"
+old = "return _owner_list_request(base, name, \"owner_user\", \"users\", timeout, retries, delay)"
+new = "return _owner_list_request(base, name, \"owner_team\", \"teams\", timeout, retries, delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/users-key-teams"
+rule = "FIRST-PARTY"
+old = "return _owner_list_request(base, name, \"owner_user\", \"users\", timeout, retries, delay)"
+new = "return _owner_list_request(base, name, \"owner_user\", \"teams\", timeout, retries, delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/failed-crate-not-counted"
+rule = "FIRST-PARTY"
+old = "            failed += 1\n        else:\n            print(f\"ok"
+new = "        else:\n            print(f\"ok"
+
+[[mutant]]
+id = "FIRST-PARTY/pace-before-first-request"
+rule = "FIRST-PARTY"
+old = "        if not first_request:\n            time.sleep(args.delay)"
+new = "        if True:\n            time.sleep(args.delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/no-pace-between-crates"
+rule = "FIRST-PARTY"
+old = "        if not first_request:\n            time.sleep(args.delay)"
+new = "        if False:\n            time.sleep(args.delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/no-pace-between-the-two-requests"
+rule = "FIRST-PARTY"
+old = "            teams = _owner_teams(base, c.name, args.timeout, args.retries, args.delay)\n            time.sleep(args.delay)"
+new = "            teams = _owner_teams(base, c.name, args.timeout, args.retries, args.delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/pace-only-first-crate"
+rule = "FIRST-PARTY"
+old = "        first_request = False\n"
+new = ""
+
+[[mutant]]
+id = "FIRST-PARTY/no-pause-before-a-retry"
+rule = "FIRST-PARTY"
+old = "        if attempt:\n            time.sleep(delay)"
+new = "        if attempt:\n            pass"
+
+[[mutant]]
+id = "FIRST-PARTY/pause-before-the-first-try"
+rule = "FIRST-PARTY"
+old = "        if attempt:\n            time.sleep(delay)"
+new = "        if True:\n            time.sleep(delay)"
+
+[[mutant]]
+id = "FIRST-PARTY/pause-is-the-timeout"
+rule = "FIRST-PARTY"
+old = "        if attempt:\n            time.sleep(delay)"
+new = "        if attempt:\n            time.sleep(timeout)"
+
+[[mutant]]
+id = "FIRST-PARTY/malformed-answer-not-retried"
+rule = "FIRST-PARTY"
+old = "        except http.client.HTTPException as exc:"
+new = "        except ZeroDivisionError as exc:"
+
+[[mutant]]
+id = "FIRST-PARTY/malformed-answer-fails-at-once"
+rule = "FIRST-PARTY"
+old = "            last = f\"malformed HTTP answer ({type(exc).__name__})\"\n            continue"
+new = "            raise RuntimeError(f\"malformed HTTP answer ({type(exc).__name__})\") from None"
+
+[[mutant]]
+id = "FIRST-PARTY/online-teams-shape-list-only"
+rule = "FIRST-PARTY"
+old = "if not isinstance(owners, list) or not all(isinstance(t, dict) for t in owners):"
+new = "if not isinstance(owners, list):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-teams-shape-items-only"
+rule = "FIRST-PARTY"
+old = "if not isinstance(owners, list) or not all(isinstance(t, dict) for t in owners):"
+new = "if not all(isinstance(t, dict) for t in owners):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-doc-not-a-dict"
+rule = "FIRST-PARTY"
+old = "owners = doc.get(key) if isinstance(doc, dict) else None"
+new = "owners = doc.get(key)"
+
+[[mutant]]
+id = "FIRST-PARTY/online-timeout-zero-allowed"
+rule = "FIRST-PARTY"
+old = "args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
+new = "args.timeout >= 0 and args.retries >= 0 and args.delay >= 0):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-retries-negative-allowed"
+rule = "FIRST-PARTY"
+old = "args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
+new = "args.timeout > 0 and args.retries >= -1 and args.delay >= 0):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-delay-negative-allowed"
+rule = "FIRST-PARTY"
+old = "args.timeout > 0 and args.retries >= 0 and args.delay >= 0):"
+new = "args.timeout > 0 and args.retries >= 0 and args.delay >= -1):"
+
+[[mutant]]
+id = "FIRST-PARTY/online-timeout-inf-allowed"
+rule = "FIRST-PARTY"
+old = "math.isfinite(args.timeout) and math.isfinite(args.delay) and"
+new = "math.isfinite(args.delay) and"
+
+[[mutant]]
+id = "FIRST-PARTY/online-delay-inf-allowed"
+rule = "FIRST-PARTY"
+old = "math.isfinite(args.timeout) and math.isfinite(args.delay) and"
+new = "math.isfinite(args.timeout) and"
+
+[[mutant]]
+id = "FIRST-PARTY/online-allowlist-absent-runs-unchecked"
+rule = "FIRST-PARTY"
+old = "    if allow is None:  # unreachable"
+new = "    if allow is None and False:  # unreachable"
+
+[[mutant]]
+id = "POLICY/first-party-doc-key"
+rule = "POLICY"
+old = "_only(doc, {\"schema\", \"crate\", \"allowed_owner_teams\", \"allowed_owner_users\"}, FIRST_PARTY_FILE)"
+new = "_only(doc, {\"schema\", \"crate\", \"allowed_owner_teams\", \"allowed_owner_users\", \"x\"}, FIRST_PARTY_FILE)"
+
+[[mutant]]
+id = "DEP-6/proc-macro-never-detected"
+rule = "DEP-6"
+old = "    pm = rest.startswith(_PROC_MACRO_MARK)"
+new = "    pm = False"
+
+[[mutant]]
+id = "DEP-6/proc-macro-marker-not-a-prefix"
+rule = "DEP-6"
+old = "    pm = rest.startswith(_PROC_MACRO_MARK)"
+new = "    pm = _PROC_MACRO_MARK in rest"
+
+[[mutant]]
+id = "CODEOWNERS/overlay-coverage-not-checked"
+rule = "CODEOWNERS"
+old = "if root.overlay_dir is not None:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            if not codeowners_covers("
+new = "if False:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            if not codeowners_covers("
+
+[[mutant]]
+id = "CODEOWNERS/overlay-case-collision-not-checked"
+rule = "CODEOWNERS"
+old = "if root.overlay_dir is not None:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            owned.append("
+new = "if False:\n            rel = root.overlay_dir.relative_to(repo.resolve()).as_posix() if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            owned.append("
+
+[[mutant]]
+id = "OVERLAY/overlay-codeowners-rel-fallback"
+rule = "OVERLAY"
+old = "if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            if not codeowners_covers("
+new = "if False else OVERLAY_DIRNAME\n            if not codeowners_covers("
+
+[[mutant]]
+id = "OVERLAY/overlay-case-collision-rel-fallback"
+rule = "OVERLAY"
+old = "if root.overlay_dir.is_relative_to(repo.resolve()) else OVERLAY_DIRNAME\n            owned.append("
+new = "if False else OVERLAY_DIRNAME\n            owned.append("
+
+[[mutant]]
+id = "CODEOWNERS/member-walk-follows-symlink-dir"
+rule = "CODEOWNERS"
+old = "if not base.is_dir() or base.is_symlink():\n        return sorted(set(out))"
+new = "if not base.is_dir():\n        return sorted(set(out))"
+
+[[mutant]]
+id = "CODEOWNERS/member-files-without-tracked-names"
+rule = "CODEOWNERS"
+old = "out = list(_under(tracked, rel_dir)) if tracked else []"
+new = "out = []"
+
+[[mutant]]
+id = "CODEOWNERS/member-files-tracked-not-deduplicated"
+rule = "CODEOWNERS"
+old = "return sorted(set(out))\n    for dirpath"
+new = "return sorted(out)\n    for dirpath"
+
+[[mutant]]
+id = "CODEOWNERS/tracked-under-by-prefix-only"
+rule = "CODEOWNERS"
+old = "return [p for p in tracked if d in (\"\", \".\") or p.startswith(d + \"/\")]"
+new = "return [p for p in tracked if d in (\"\", \".\") or p.startswith(d)]"
+
+[[mutant]]
+id = "CODEOWNERS/tracked-under-root-nothing"
+rule = "CODEOWNERS"
+old = "return [p for p in tracked if d in (\"\", \".\") or p.startswith(d + \"/\")]"
+new = "return [p for p in tracked if p.startswith(d + \"/\")]"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-by-lower"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", path).casefold()"
+new = "unicodedata.normalize(\"NFD\", path).lower()"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-without-normalising-first"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path).casefold())"
+new = "unicodedata.normalize(\"NFD\", path.casefold())"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-without-normalising-after"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path).casefold())"
+new = "unicodedata.normalize(\"NFD\", path).casefold()"
+
+[[mutant]]
+id = "CODEOWNERS/case-fold-not-caseless"
+rule = "CODEOWNERS"
+old = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path).casefold())"
+new = "unicodedata.normalize(\"NFD\", unicodedata.normalize(\"NFD\", path))"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-exact-spelling-counted"
+rule = "CODEOWNERS"
+old = "        if p == d or p.startswith(d + \"/\"):\n            continue"
+new = "        if False:\n            continue"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-exact-dir-itself-counted"
+rule = "CODEOWNERS"
+old = "        if p == d or p.startswith(d + \"/\"):\n            continue"
+new = "        if p.startswith(d + \"/\"):\n            continue"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-only-inside"
+rule = "CODEOWNERS"
+old = "if kp == kd or kp.startswith(kd + \"/\"):"
+new = "if kp.startswith(kd + \"/\"):"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-only-the-dir"
+rule = "CODEOWNERS"
+old = "if kp == kd or kp.startswith(kd + \"/\"):"
+new = "if kp == kd:"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-by-prefix"
+rule = "CODEOWNERS"
+old = "if kp == kd or kp.startswith(kd + \"/\"):"
+new = "if kp == kd or kp.startswith(kd):"
+
+[[mutant]]
+id = "CODEOWNERS/case-variants-unsorted"
+rule = "CODEOWNERS"
+old = "    return sorted(out)\n\n\ndef _under"
+new = "    return out\n\n\ndef _under"
+
+[[mutant]]
+id = "CODEOWNERS/case-collision-never-reported"
+rule = "CODEOWNERS"
+old = "    if tracked:\n        owned = ["
+new = "    if False:\n        owned = ["
+
+[[mutant]]
+id = "CODEOWNERS/case-collision-first-party-members-skipped"
+rule = "CODEOWNERS"
+old = "owned = [(rel_dir, f\"first-party member {name}\") for rel_dir, name in sorted(root.first_party.items())]"
+new = "owned = []"
+
+[[mutant]]
+id = "DEP-9/git-error-read-as-no-tracked-names"
+rule = "DEP-9"
+old = "        tracked = None\n        f.append(Finding(\"git-unreadable\""
+new = "        tracked = None\n        raise\n        f.append(Finding(\"git-unreadable\""
+
+[[mutant]]
+id = "DEP-9/git-checkout-detected-by-dot-git"
+rule = "DEP-9"
+old = "is_checkout = os.path.lexists(repo / \".git\")"
+new = "is_checkout = False"
+
+[[mutant]]
+id = "DEP-9/git-checkout-detected-by-dot-git-dir-only"
+rule = "DEP-9"
+old = "is_checkout = os.path.lexists(repo / \".git\")"
+new = "is_checkout = (repo / \".git\").is_dir()"
+
+[[mutant]]
+id = "DEP-9/git-listing-quoted"
+rule = "DEP-9"
+old = "\"ls-files\", \"-z\", \"--cached\""
+new = "\"ls-files\", \"--cached\""
+
+[[mutant]]
+id = "DEP-9/git-listing-index-only-dropped"
+rule = "DEP-9"
+old = "\"ls-files\", \"-z\", \"--cached\""
+new = "\"ls-files\", \"-z\""
+
+[[mutant]]
+id = "DEP-9/git-env-kept"
+rule = "DEP-9"
+old = "if k not in (\"GIT_DIR\", \"GIT_WORK_TREE\", \"GIT_INDEX_FILE\", \"GIT_COMMON_DIR\")}"
+new = "}"
+
+[[mutant]]
+id = "DEP-9/git-env-index-file-kept"
+rule = "DEP-9"
+old = "\"GIT_WORK_TREE\", \"GIT_INDEX_FILE\", \"GIT_COMMON_DIR\")}"
+new = "\"GIT_WORK_TREE\", \"GIT_COMMON_DIR\")}"
+
+[[mutant]]
+id = "DEP-9/git-locale-not-c"
+rule = "DEP-9"
+old = "env[\"LC_ALL\"] = \"C\""
+new = "pass"
+
+[[mutant]]
+id = "DEP-9/git-fsmonitor-on"
+rule = "DEP-9"
+old = "[\"git\", \"-c\", \"core.fsmonitor=false\", \"-C\", str(repo),"
+new = "[\"git\", \"-C\", str(repo),"
+
+[[mutant]]
+id = "DEP-9/git-failure-in-a-checkout-passes"
+rule = "DEP-9"
+old = "    if proc.returncode != 0:\n        if is_checkout:"
+new = "    if proc.returncode != 0 and False:\n        if is_checkout:"
+
+[[mutant]]
+id = "DEP-9/git-not-runnable-in-a-checkout-passes"
+rule = "DEP-9"
+old = "    except OSError as exc:\n        if is_checkout:"
+new = "    except OSError as exc:\n        if False:"
+
+[[mutant]]
+id = "DEP-9/git-export-reads-as-checkout"
+rule = "DEP-9"
+old = "            raise GitError(f\"git ls-files failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()[-300:]}\")\n        return None"
+new = "            raise GitError(f\"git ls-files failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()[-300:]}\")\n        return []"
+
+[[mutant]]
+id = "DEP-9/git-names-not-decoded-from-bytes"
+rule = "DEP-9"
+old = "return [os.fsdecode(b) for b in proc.stdout.split(b\"\\0\") if b]"
+new = "return [b.decode(\"utf-8\", \"ignore\") for b in proc.stdout.split(b\"\\0\") if b]"
+
+[[mutant]]
+id = "DEP-9/git-names-empty-kept"
+rule = "DEP-9"
+old = "return [os.fsdecode(b) for b in proc.stdout.split(b\"\\0\") if b]"
+new = "return [os.fsdecode(b) for b in proc.stdout.split(b\"\\0\")]"
+
+[[mutant]]
+id = "DEP-1/control-name-newline-only"
+rule = "DEP-1"
+old = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f\\x7f]\")"
+new = "_CONTROL_RE = re.compile(r\"[\\n]\")"
+
+[[mutant]]
+id = "DEP-1/control-name-del-allowed"
+rule = "DEP-1"
+old = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f\\x7f]\")"
+new = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f]\")"
+
+[[mutant]]
+id = "DEP-1/control-name-tab-allowed"
+rule = "DEP-1"
+old = "_CONTROL_RE = re.compile(r\"[\\x00-\\x1f\\x7f]\")"
+new = "_CONTROL_RE = re.compile(r\"[\\x00-\\x08\\x0a-\\x1f\\x7f]\")"
+
+[[mutant]]
+id = "DEP-1/control-name-in-tracked-skipped"
+rule = "DEP-1"
+old = "    for p in tracked or []:\n        if _CONTROL_RE.search(p):"
+new = "    for p in []:\n        if _CONTROL_RE.search(p):"
+
+[[mutant]]
+id = "DEP-1/control-name-in-tree-skipped"
+rule = "DEP-1"
+old = "                bad.add((d / name).relative_to(repo).as_posix())"
+new = "                pass"
+
+[[mutant]]
+id = "DEP-1/control-name-in-files-skipped"
+rule = "DEP-1"
+old = "for name in [*dirnames, *filenames]:"
+new = "for name in [*dirnames]:"
+
+[[mutant]]
+id = "DEP-1/control-name-in-dirs-skipped"
+rule = "DEP-1"
+old = "for name in [*dirnames, *filenames]:"
+new = "for name in [*filenames]:"
+
+[[mutant]]
+id = "DEP-1/control-name-walk-enters-skip-dirs"
+rule = "DEP-1"
+old = "        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)\n    for p in tracked"
+new = "        dirnames[:] = sorted(dirnames)\n    for p in tracked"
+
+[[mutant]]
+id = "DEP-1/control-name-never-reported"
+rule = "DEP-1"
+code = "unsafe-path-name"
+old = "        for p in sorted(bad)\n    ]"
+new = "        for p in []\n    ]"
+
+[[mutant]]
+id = "DEP-1/control-name-findings-unsorted"
+rule = "DEP-1"
+old = "        for p in sorted(bad)\n    ]"
+new = "        for p in list(bad)\n    ]"
+
+[[mutant]]
+id = "DEP-9/tree-verify-dropped"
+rule = "DEP-9"
+old = "    nodes = parse_tree(proc.stdout)\n    verify_path_nodes(nodes)"
+new = "    nodes = parse_tree(proc.stdout)"
+
+[[mutant]]
+id = "DEP-9/tree-verify-name-unchecked"
+rule = "DEP-9"
+old = "if name != n.name or (ver is not None and ver != n.version):"
+new = "if (ver is not None and ver != n.version):"
+
+[[mutant]]
+id = "DEP-9/tree-verify-version-unchecked"
+rule = "DEP-9"
+old = "if name != n.name or (ver is not None and ver != n.version):"
+new = "if name != n.name:"
+
+[[mutant]]
+id = "DEP-9/tree-verify-version-required"
+rule = "DEP-9"
+old = "if name != n.name or (ver is not None and ver != n.version):"
+new = "if name != n.name or ver != n.version:"
+
+[[mutant]]
+id = "DEP-9/tree-verify-cached-by-directory-only-first"
+rule = "DEP-9"
+old = "        if d not in seen:"
+new = "        if True:"
+
+[[mutant]]
+id = "DEP-9/tree-verify-nonstring-name-accepted"
+rule = "DEP-9"
+old = "seen[d] = (name if isinstance(name, str) else \"\", ver if isinstance(ver, str) else None)"
+new = "seen[d] = (name, ver)"
+
+[[mutant]]
+id = "DEP-9/tree-verify-path-nodes-only"
+rule = "DEP-9"
+old = "        if not n.is_path:\n            continue\n        d = n.path or \"\""
+new = "        if False:\n            continue\n        d = n.path or \"\""
+
+[[mutant]]
+id = "DEP-9/tree-line-features-first"
+rule = "DEP-9"
+old = "_TREE_FORMAT = \"{f}|{p}|\""
+new = "_TREE_FORMAT = \"{p}|{f}|\""
+
+[[mutant]]
+id = "DEP-9/tree-line-closing-bar-dropped"
+rule = "DEP-9"
+old = "_TREE_FORMAT = \"{f}|{p}|\""
+new = "_TREE_FORMAT = \"{f}|{p}\""
+
+[[mutant]]
+id = "DEP-9/tree-features-may-hold-space"
+rule = "DEP-9"
+old = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|\\s]*)\\|(?P<pkg>.*)$\")"
+new = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|]*)\\|(?P<pkg>.*)$\")"
+
+[[mutant]]
+id = "DEP-9/tree-package-text-single-line-only"
+rule = "DEP-9"
+old = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|\\s]*)\\|(?P<pkg>.*)$\")"
+new = "_FEATURES_RE = re.compile(r\"^(?P<feat>[^|\\s]*)\\|(?P<pkg>.*?)$\")"
+
+[[mutant]]
+id = "DEP-9/tree-version-may-hold-parens"
+rule = "DEP-9"
+old = "(?P<ver>[^\\s|()]+)"
+new = "(?P<ver>[^\\s]+)"
+
+[[mutant]]
+id = "DEP-9/tree-version-may-hold-bar"
+rule = "DEP-9"
+old = "(?P<ver>[^\\s|()]+)"
+new = "(?P<ver>[^\\s()]+)"
+
+[[mutant]]
+id = "DEP-9/tree-name-wider"
+rule = "DEP-9"
+old = "(?P<name>[A-Za-z0-9_\\-]+) v"
+new = "(?P<name>[^ ]+) v"
+
+[[mutant]]
+id = "DEP-9/tree-seen-marker-kept-in-source"
+rule = "DEP-9"
+old = "if pkg_text.endswith(\"| (*)\"):"
+new = "if False:"
+
+[[mutant]]
+id = "DEP-9/tree-seen-marker-length"
+rule = "DEP-9"
+old = "pkg_text = pkg_text[:-5]"
+new = "pkg_text = pkg_text[:-4]"
+
+[[mutant]]
+id = "DEP-9/tree-closing-bar-optional"
+rule = "DEP-9"
+old = "    elif pkg_text.endswith(\"|\"):\n            pkg_text = pkg_text[:-1]\n        else:\n            fm = None"
+new = "    else:\n            pass"
+
+[[mutant]]
+id = "DEP-9/tree-split-by-lines-api"
+rule = "DEP-9"
+old = "for raw in text.split(\"\\n\"):"
+new = "for raw in text.splitlines():"
+
+[[mutant]]
+id = "DEP-9/tree-prefix-any-depth"
+rule = "DEP-9"
+old = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── ))?\")"
+new = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── )?)\")"
+
+[[mutant]]
+id = "DEP-9/tree-prefix-one-level"
+rule = "DEP-9"
+old = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── ))?\")"
+new = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )?(?:├── |└── ))?\")"
+
+[[mutant]]
+id = "DEP-9/tree-prefix-without-branch-marks"
+rule = "DEP-9"
+old = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── |└── ))?\")"
+new = "_PREFIX_RE = re.compile(r\"^(?:(?:│   |    )*(?:├── ))?\")"
+
+[[mutant]]
+id = "DEP-9/tree-depth-from-three-columns"
+rule = "DEP-9"
+old = "depth = pm_.end() // 4"
+new = "depth = pm_.end() // 3"
+
+[[mutant]]
+id = "DEP-9/tree-features-split-keeps-empty"
+rule = "DEP-9"
+old = "feats = [f for f in fm.group(\"feat\").split(\",\") if f]"
+new = "feats = fm.group(\"feat\").split(\",\")"
+
+[[mutant]]
+id = "DEP-9/tree-source-needs-open-paren"
+rule = "DEP-9"
+old = "or not rest.startswith(\" (\") or not rest.endswith(\")\"):"
+new = "or not rest.endswith(\")\"):"
+
+[[mutant]]
+id = "DEP-9/tree-source-needs-close-paren"
+rule = "DEP-9"
+old = "or not rest.startswith(\" (\") or not rest.endswith(\")\"):"
+new = "or not rest.startswith(\" (\"):"
+
+[[mutant]]
+id = "DEP-9/tree-source-minimum-length"
+rule = "DEP-9"
+old = "if len(rest) < 4 or not"
+new = "if len(rest) < 3 or not"
+
+[[mutant]]
+id = "DEP-9/tree-source-trailing-text-tolerated"
+rule = "DEP-9"
+old = "    if len(rest) < 4 or not rest.startswith(\" (\") or not rest.endswith(\")\"):\n        raise RuntimeError(f\"unparseable package text after the version: {rest!r}\")\n    return pm, rest[2:-1]"
+new = "    return pm, rest[2:-1] if rest.startswith(\" (\") and rest.endswith(\")\") else None"
+
+[[mutant]]
+id = "DEP-9/tree-source-keeps-the-parens"
+rule = "DEP-9"
+old = "return pm, rest[2:-1]"
+new = "return pm, rest[1:]"
+
+[[mutant]]
+id = "DEP-9/tree-source-drops-last-char"
+rule = "DEP-9"
+old = "return pm, rest[2:-1]"
+new = "return pm, rest[2:-2]"
+
+[[mutant]]
+id = "DEP-9/tree-absolute-posix-path-unrecognised"
+rule = "DEP-9"
+old = "_ABS_PATH_RE = re.compile(r\"^(?:/|[A-Za-z]:[\\\\/])\")"
+new = "_ABS_PATH_RE = re.compile(r\"^(?:[A-Za-z]:[\\\\/])\")"
+
+[[mutant]]
+id = "DEP-9/tree-absolute-windows-path-unrecognised"
+rule = "DEP-9"
+old = "_ABS_PATH_RE = re.compile(r\"^(?:/|[A-Za-z]:[\\\\/])\")"
+new = "_ABS_PATH_RE = re.compile(r\"^(?:/)\")"
+
+[[mutant]]
+id = "DEP-9/tree-source-matched-not-anchored"
+rule = "DEP-9"
+old = "_ABS_PATH_RE = re.compile(r\"^(?:/|[A-Za-z]:[\\\\/])\")"
+new = "_ABS_PATH_RE = re.compile(r\"(?:/|[A-Za-z]:[\\\\/])\")"
+
+[[mutant]]
+id = "DEP-5/vendored-version-unchecked"
+rule = "DEP-5"
+old = "            if not isinstance(pkg, dict) or pkg.get(\"version\") != version:\n                continue"
+new = "            if not isinstance(pkg, dict):\n                continue"
+
+[[mutant]]
+id = "DEP-5/vendored-version-package-unchecked"
+rule = "DEP-5"
+old = "            if not isinstance(pkg, dict) or pkg.get(\"version\") != version:\n                continue"
+new = "            if pkg.get(\"version\") != version:\n                continue"
+
+[[mutant]]
+id = "DEP-9/tree-depth-jump-allowed"
+rule = "DEP-9"
+old = "        if depth > len(stack):\n"
+new = "        if False:\n"
+
+[[mutant]]
+id = "DEP-9/tree-depth-one-level-refused"
+rule = "DEP-9"
+old = "        if depth > len(stack):\n"
+new = "        if depth >= len(stack):\n"
+
+[[mutant]]
+id = "DEP-9/tree-depth-jump-parent-lost"
+rule = "DEP-9"
+old = "parent = stack[depth - 1] if depth > 0 else None"
+new = "parent = None"
