@@ -6049,6 +6049,56 @@ class SourceReading(unittest.TestCase):
             res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE)
         self.assertEqual({f.code for f in res.findings} - {"unlisted"}, {"path-not-first-party", "first-party-source"})
 
+    def test_sw_116_a_parent_the_lock_does_not_vouch_for_is_not_a_registry_parent(self) -> None:
+        # The direct-duplicate escape (DJ-1) needs the older version reached from crates.io crates ONLY. A parent that cargo
+        # prints without a source (so crates.io) but the lock has under another source, or not at all, is not one of them.
+        reg = "registry+https://github.com/rust-lang/crates.io-index"
+
+        def pkg(name: str, ver: str, source: str | None = reg) -> str:
+            src = f'source = "{source}"\n' if source else ""
+            return f'[[package]]\nname = "{name}"\nversion = "{ver}"\n{src}checksum = "{"a" * 64}"\n\n'
+
+        head = "app v0.1.0 ({repo}/crates/app)|\n├── gamma v2.0.0|\n"
+        base = "version = 3\n\n" + pkg("gamma", "1.0.0") + pkg("gamma", "2.0.0") + pkg("alpha", "1.0.0")
+        cases = {
+            # parent: where the lock vouches for it  ->  (reached from the registry, reached from elsewhere)
+            "alpha only": (head + "└── alpha v1.0.0|\n    └── gamma v1.0.0|\n", base, (True, False)),
+            "ghost only, not in the lock": (head + "└── ghost v1.0.0|\n    └── gamma v1.0.0|\n", base, (False, True)),
+            "ghost only, lock has it from git": (
+                head + "└── ghost v1.0.0|\n    └── gamma v1.0.0|\n",
+                base + pkg("ghost", "1.0.0", "git+https://example.invalid/ghost.git#abc"),
+                (False, True),
+            ),
+            "alpha and ghost": (
+                head + "├── alpha v1.0.0|\n│   └── gamma v1.0.0|\n└── ghost v1.0.0|\n    └── gamma v1.0.0|\n",
+                base,
+                (True, True),
+            ),
+        }
+        for label, (tree, lock, (from_reg, from_other)) in cases.items():
+            with self.subTest(label):
+                self.analyse(tree, lock)
+                policy = deps_check.load_policy(self.base / "policy")
+                repo = self.base / "repo"
+                with unittest.mock.patch.object(
+                    deps_check, "run_cargo_tree", side_effect=lambda *a, **k: deps_check.parse_tree(_new_tree(tree.replace("{repo}", str(repo.resolve()))))
+                ), unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(self.base / "no-cache")}):
+                    res = deps_check.analyse_root(policy, policy.roots["r"], repo, today=TODAY_DATE)
+                old = res.crates[("gamma", "1.0.0")]
+                self.assertEqual((old.reached_from_registry, old.reached_from_non_registry), (from_reg, from_other))
+                self.assertTrue(res.crates[("gamma", "2.0.0")].direct)
+                # End to end through the escape: it applies only when the lock vouches for every parent of the older version.
+                policy.direct_duplicate_pairs = frozenset({("r", "gamma")})
+                policy.skips = [
+                    deps_check.SkipEntry(
+                        "gamma", "1.0.0", "r", "DJ-1", TODAY_DATE + __import__("datetime").timedelta(days=30),
+                        allow_direct_duplicate=True, upstream_blocker="alpha 1.0.0",
+                    )
+                ]
+                out: list = []
+                deps_check._check_duplicates(policy, policy.roots["r"], res.crates, out, TODAY_DATE)
+                self.assertEqual([f.code for f in out], [] if (from_reg and not from_other) else ["duplicate-direct"])
+
 
 class OverlayRules(unittest.TestCase):
     """What an overlay may and may not say, without cargo: its files, its paths and its names are checked before anything runs."""

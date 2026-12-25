@@ -1229,6 +1229,42 @@ old = "        _check_upstream_blocker(upstream_blocker, name, where)\n"
 new = "        pass\n"
 
 [[mutant]]
+id = "DEP-4/direct-skip-unvouched-parent-not-counted"
+rule = "DEP-4"
+old = "else:\n                    info.reached_from_non_registry = True"
+new = "else:\n                    pass"
+
+[[mutant]]
+id = "DEP-4/direct-skip-missing-lock-parent-is-registry"
+rule = "DEP-4"
+old = "if p_lp is not None and p_lp.source in CRATES_IO_SOURCES:"
+new = "if p_lp is None or p_lp.source in CRATES_IO_SOURCES:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-lock-source-not-checked"
+rule = "DEP-4"
+old = "if p_lp is not None and p_lp.source in CRATES_IO_SOURCES:"
+new = "if p_lp is not None:"
+
+[[mutant]]
+id = "DEP-4/direct-skip-registry-parent-not-recorded"
+rule = "DEP-4"
+old = "info.reached_from_registry = True"
+new = "pass"
+
+[[mutant]]
+id = "DEP-4/direct-skip-empty-blocker-accepted-at-parse"
+rule = "DEP-4"
+old = "        if not upstream_blocker.strip():\n            raise PolicyError("
+new = "        if False:\n            raise PolicyError("
+
+[[mutant]]
+id = "DEP-4/direct-skip-denylisted-name-accepted-at-parse"
+rule = "DEP-4"
+old = "        if _is_direct_skip_denied(name):\n            raise PolicyError("
+new = "        if False:\n            raise PolicyError("
+
+[[mutant]]
 id = "OVERLAY/overlay-direct-skip-upstream-blocker-allowed"
 rule = "OVERLAY"
 old = "if \"allow_direct_duplicate\" in sk or \"upstream_blocker\" in sk:"
