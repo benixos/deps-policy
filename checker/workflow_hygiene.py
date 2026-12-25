@@ -13,22 +13,26 @@ Rules (each finding is `path:line: [rule] message`):
 
   pull-request-target   a `pull_request_target` trigger in the `on:` section (it runs with the base
                         repository's secrets and a write token against code from a fork)
-  write-permission      `permissions: write-all` anywhere, or `contents: write` in a workflow-level `permissions` block
-                        or in a job whose id is not a release job (`release` or `publish`, alone or followed by `-`/`_`
-                        and a suffix). `write-all` is refused even for a release job: name the scope.
-  swallowed-failure     `|| true`, `|| :` or `|| exit 0` in a `run:` script: the step can no longer fail
-  unpinned-action       a `uses:` that is not `owner/name[/path]@<40 lowercase hex>`. A local action (`./path`) and a
+  write-permission      `permissions: write-all` anywhere, or `<scope>: write` (contents, packages, id-token, pull-requests,
+                        ... every GITHUB_TOKEN scope) in a workflow-level `permissions` block or in a job that is not a
+                        release job. A release job is a job whose id is `release` or `publish`, alone or followed by `-`/`_`
+                        and a suffix, in a workflow that has no untrusted trigger (`pull_request*`, `issue_comment`,
+                        `issues`, `discussion*`, `fork`, `workflow_run`). `write-all` is refused even for a release job.
+  missing-permissions   no workflow-level `permissions:` and a job without its own: the token gets the repository default
+  swallowed-failure     `|| true`, `|| :` or `|| exit 0` or `set +e` in a `run:` script, or `continue-on-error: true`: the step
+                        can no longer fail
+  unpinned-action       a `uses:` that is not `owner/name[/path]@<40 lowercase hex>`. A local action (`./path`, no `..`) and a
                         `docker://image@sha256:<64 hex>` digest are accepted
   secrets-inherit       `secrets: inherit` (hands every secret of the caller to the called workflow)
   pipe-to-shell         `curl|wget ... | sh|bash|...` (also `sh <(curl ...)`, `bash -c "$(curl ...)"`) in a `run:` script
 
 And, because a scan that cannot read a file must not pass it: `unreadable` (not UTF-8, over 1 MiB, cannot be read),
-`symlink` (a symlinked workflow, `.github` or `.github/workflows` is never read through), `unparsed` (flow-style `jobs:`,
-or a `permissions:` value this scan does not recognise, such as a YAML alias).
+`symlink` (a symlinked workflow, `.github` or `.github/workflows` is never read through), `unparsed` (a form this scan does
+not read, so it cannot vouch for it: a flow-style `jobs:`, job or `steps:` value or step (`{...}`, `[...]`), a YAML alias
+(`*name`) or merge key (`<<:`), a `permissions:` value it does not recognise, a tab in the indentation).
 
 This is a line scan with indentation, not a YAML parser. It is conservative: it prefers a false finding to a miss. It
-does not look into composite actions (`action.yml`), does not follow YAML anchors, aliases or merge keys, and does not
-judge `continue-on-error`, `set +e`, `if: always()` or the other write scopes (`packages`, `pull-requests`, `id-token`).
+does not look into composite actions (`action.yml`), and does not judge `${{ github.event.* }}` interpolated into a script, `persist-credentials`, self-hosted runners or `if: always()`.
 """
 from __future__ import annotations
 
@@ -48,6 +52,7 @@ MAX_BYTES = 1 << 20
 PULL_REQUEST_TARGET = "pull-request-target"
 WRITE_PERMISSION = "write-permission"
 SWALLOWED_FAILURE = "swallowed-failure"
+MISSING_PERMISSIONS = "missing-permissions"
 UNPINNED_ACTION = "unpinned-action"
 SECRETS_INHERIT = "secrets-inherit"
 PIPE_TO_SHELL = "pipe-to-shell"
@@ -55,14 +60,25 @@ UNREADABLE = "unreadable"
 SYMLINK = "symlink"
 UNPARSED = "unparsed"
 
-# A job is a release job (the only place `contents: write` is expected) by its id alone, never by its display name.
+# A job is a release job (the only place a write scope is expected) by its id alone, never by its display name, and only
+# in a workflow that nobody outside the repository can trigger.
 RELEASE_JOB = re.compile(r"(?:release|publish)(?:[-_].*)?", re.IGNORECASE)
+_UNTRUSTED_TRIGGER = re.compile(
+    r"(?<![\w-])(?:pull_request(?:_target|_review|_review_comment)?|issue_comment|issues|discussion(?:_comment)?|fork|workflow_run)(?![\w-])"
+)
+TOKEN_SCOPES = (
+    "actions", "attestations", "checks", "contents", "deployments", "discussions", "id-token", "issues", "models",
+    "packages", "pages", "pull-requests", "security-events", "statuses",
+)
 
 _PRT = re.compile(r"(?<![\w-])pull_request_target(?![\w-])")
-_CONTENTS_WRITE = re.compile(r"""(?<![\w-])["']?contents["']?\s*:\s*["']?write["']?(?![\w-])""", re.IGNORECASE)
-_PINNED = re.compile(r"[^@\s]+@[0-9a-f]{40}")
+_WRITE_SCOPE = re.compile(
+    r"""(?<![\w-])["']?(""" + "|".join(TOKEN_SCOPES) + r""")["']?\s*:\s*["']?write["']?(?![\w-])""", re.IGNORECASE
+)
+_ALIAS = re.compile(r"(?:^|[\s:\[{,])\*[A-Za-z0-9_-]+")
+_PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?@[0-9a-f]{40}")
 _DOCKER_DIGEST = re.compile(r"docker://[^@\s]+@sha256:[0-9a-f]{64}")
-_LOCAL = re.compile(r"\./[^@\s]*")
+_SET_PLUS_E = re.compile(r"(?<![\w-])set\s+(?:-\S+\s+)*(?:\+[A-Za-z]*e[A-Za-z]*|\+o\s+errexit)(?![\w-])")
 _SWALLOW = re.compile(r"(?<!\|)\|\|\s*(?:true(?![\w-])|:(?=\s|$|[;)&|}])|exit\s+0(?![\w-]))")
 _SHELLS = r"(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)"
 _PIPE_SHELL = re.compile(
@@ -102,6 +118,21 @@ def _unquote(v: str) -> str:
     if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
         return v[1:-1]
     return v
+
+
+def _blank_quotes(s: str) -> str:
+    """``s`` with the inside of quoted strings replaced by spaces (so a `*` or a `:` in a string is not syntax)."""
+    out, quote = [], ""
+    for i, ch in enumerate(s):
+        if quote:
+            out.append(" " if ch != quote else ch)
+            if ch == quote:
+                quote = ""
+        else:
+            if ch in "\"'" and (i == 0 or s[i - 1] in " \t:[{,-"):
+                quote = ch
+            out.append(ch)
+    return "".join(out)
 
 
 def _split_key(text: str) -> tuple[str, str] | None:
@@ -161,13 +192,16 @@ def _scan_shell(path: str, buf: list[tuple[int, str]], out: list[Finding]) -> No
         m = _SWALLOW.search(line)
         if m:
             out.append(Finding(path, no, SWALLOWED_FAILURE, f"`{m.group(0).strip()}` swallows a failing command; handle the failure explicitly"))
+        if _SET_PLUS_E.search(line):
+            out.append(Finding(path, no, SWALLOWED_FAILURE, "`set +e` stops a failing command from failing the step; handle the failure explicitly"))
         if _PIPE_SHELL.search(line) or _SUBST_PROCESS.search(line) or _SUBST_COMMAND.search(line):
             out.append(Finding(path, no, PIPE_TO_SHELL, "a download is piped into a shell or interpreter; download, verify a checksum, then run"))
 
 
 def _action_ok(value: str) -> bool:
     v = _unquote(value)
-    return bool(_PINNED.fullmatch(v) or _DOCKER_DIGEST.fullmatch(v) or _LOCAL.fullmatch(v))
+    local = v.startswith("./") and "@" not in v and ".." not in v.split("/") and " " not in v
+    return bool(_PINNED.fullmatch(v) or _DOCKER_DIGEST.fullmatch(v) or local)
 
 
 def scan_text(text: str, path: str = "workflow.yml") -> list[Finding]:
@@ -176,8 +210,15 @@ def scan_text(text: str, path: str = "workflow.yml") -> list[Finding]:
     top: str | None = None  # the current column-0 key
     job_col: int | None = None  # column of the job ids under `jobs:`
     job: str | None = None
+    jobs_seen: dict[str, int] = {}  # job id -> line
+    jobs_with_permissions: set[str] = set()
+    top_permissions = False
+    untrusted_trigger = False
+    release_writes: list[tuple[int, str]] = []  # write scopes in a release job, refused if the workflow has an untrusted trigger
     perm_col: int | None = None  # a `permissions:` block is open: lines deeper than this column belong to it
     perm_job: str | None = None
+    steps_col: int | None = None  # a `steps:` list is open
+    step_indent: int | None = None  # the column of its items
     scalar_col: int | None = None  # a block or `run:` scalar is open: lines deeper than this column are its text
     scalar_run = False
     run_buf: list[tuple[int, str]] = []
@@ -187,6 +228,15 @@ def scan_text(text: str, path: str = "workflow.yml") -> list[Finding]:
         if scalar_run:
             _scan_shell(path, run_buf, out)
         scalar_col, scalar_run, run_buf = None, False, []
+
+    def write_scopes(no: int, where_job: str | None, fragment: str) -> None:
+        for m in _WRITE_SCOPE.finditer(fragment):
+            scope = m.group(1).lower()
+            if where_job is not None and RELEASE_JOB.fullmatch(where_job):
+                release_writes.append((no, f"`{scope}: write` for job `{where_job}`"))
+            else:
+                where = "the workflow" if where_job is None else f"job `{where_job}`"
+                out.append(Finding(path, no, WRITE_PERMISSION, f"`{scope}: write` for {where}, which is not a release job"))
 
     for no, raw in enumerate(text.splitlines(), 1):
         stripped = raw.strip()
@@ -200,40 +250,67 @@ def scan_text(text: str, path: str = "workflow.yml") -> list[Finding]:
         body = _strip_comment(raw[indent:])
         if not body or body.startswith("---") or body == "...":
             continue
-        if raw[indent:].startswith("\t") or "\t" in raw[:indent]:
+        if raw[indent:].startswith("\t"):
             out.append(Finding(path, no, UNPARSED, "a tab in the indentation (not valid YAML); refusing (fail closed)"))
+        if _ALIAS.search(_blank_quotes(body)):
+            out.append(Finding(path, no, UNPARSED, "a YAML alias (`*name`) hides what a value is; refusing (fail closed)"))
         rest, cols = _seq_prefix(body)
         col = indent + cols
         # A permissions block ends at the first line that is not deeper than its key.
         if perm_col is not None and indent <= perm_col:
             perm_col = None
-        if perm_col is not None and _CONTENTS_WRITE.search(body):
-            if perm_job is None or not RELEASE_JOB.fullmatch(perm_job):
-                where = "the workflow" if perm_job is None else f"job `{perm_job}`"
-                out.append(Finding(path, no, WRITE_PERMISSION, f"`contents: write` for {where}, which is not a release job"))
+        if perm_col is not None:
+            write_scopes(no, perm_job, body)
         kv = _split_key(rest)
         if kv is not None and cols == 0 and indent == 0:
             top, job, job_col = kv[0], None, None
-        if top == "on" and _PRT.search(body):  # the trigger section only: a step's name or `if:` may mention it
-            out.append(Finding(path, no, PULL_REQUEST_TARGET, "a `pull_request_target` trigger runs fork code with the base repository's token and secrets"))
+            steps_col = step_indent = None
+        if top == "on":  # the trigger section only: a step's name or `if:` may mention a trigger
+            if _PRT.search(body):
+                out.append(Finding(path, no, PULL_REQUEST_TARGET, "a `pull_request_target` trigger runs fork code with the base repository's token and secrets"))
+            if _UNTRUSTED_TRIGGER.search(body):
+                untrusted_trigger = True
+        if steps_col is not None:
+            if indent < steps_col or (indent == steps_col and not cols):
+                steps_col = step_indent = None
+            elif cols and (step_indent is None or indent == step_indent):
+                step_indent = indent
+                if rest.startswith(("{", "[")):
+                    out.append(Finding(path, no, UNPARSED, "a flow-style step (`{...}`, `[...]`) is not analysed; refusing (fail closed)"))
         if kv is None:
             continue
         key, value = kv
         value = _strip_comment(value)
+        if key == "<<":
+            out.append(Finding(path, no, UNPARSED, "a YAML merge key (`<<:`) hides what a mapping holds; refusing (fail closed)"))
         if cols == 0 and indent == 0:
             if key == "jobs" and value:
                 out.append(Finding(path, no, UNPARSED, "flow-style `jobs:` is not analysed; refusing (fail closed)"))
+            if key == "permissions":
+                top_permissions = True
         elif top == "jobs" and not cols:
             if job_col is None:
                 job_col = indent
             if indent == job_col:
                 job = key
+                jobs_seen.setdefault(key, no)
+                if value:
+                    out.append(Finding(path, no, UNPARSED, f"job `{key}` is not a block mapping; refusing (fail closed)"))
+        if key == "steps" and top == "jobs":
+            if value:
+                out.append(Finding(path, no, UNPARSED, "a flow-style `steps:` value is not analysed; refusing (fail closed)"))
+            else:
+                steps_col, step_indent = col, None
+        if key == "continue-on-error" and _unquote(value).lower() == "true":
+            out.append(Finding(path, no, SWALLOWED_FAILURE, "`continue-on-error: true` lets the step fail without failing the job"))
         if key == "uses" and not _action_ok(value):
             out.append(Finding(path, no, UNPINNED_ACTION, f"`uses: {_unquote(value)}` is not pinned to a full 40-character commit SHA"))
         elif key == "secrets" and _unquote(value) == "inherit":
             out.append(Finding(path, no, SECRETS_INHERIT, "`secrets: inherit` passes every secret to the called workflow; list the ones it needs"))
         elif key == "permissions":
             scope = job if top == "jobs" else None
+            if scope is not None:
+                jobs_with_permissions.add(scope)
             v = _unquote(value)
             if v.lower() == "write-all":
                 out.append(Finding(path, no, WRITE_PERMISSION, "`permissions: write-all`; grant the scopes the job needs"))
@@ -243,9 +320,7 @@ def scan_text(text: str, path: str = "workflow.yml") -> list[Finding]:
                 perm_col, perm_job = col, scope
             elif value.startswith("{"):
                 perm_col, perm_job = col, scope
-                if _CONTENTS_WRITE.search(value) and (scope is None or not RELEASE_JOB.fullmatch(scope)):
-                    where = "the workflow" if scope is None else f"job `{scope}`"
-                    out.append(Finding(path, no, WRITE_PERMISSION, f"`contents: write` for {where}, which is not a release job"))
+                write_scopes(no, scope, value)
             else:
                 out.append(Finding(path, no, UNPARSED, f"`permissions: {value}` is not a form this scan reads; refusing (fail closed)"))
         if key == "run":
@@ -255,6 +330,12 @@ def scan_text(text: str, path: str = "workflow.yml") -> list[Finding]:
         elif value[:1] in ("|", ">"):
             scalar_col, scalar_run = col, False
     flush()
+    if untrusted_trigger:
+        out.extend(Finding(path, no, WRITE_PERMISSION, f"{what}: a release job is only exempt in a workflow nobody outside the repository can trigger") for no, what in release_writes)
+    if not top_permissions:
+        for name, no in jobs_seen.items():
+            if name not in jobs_with_permissions:
+                out.append(Finding(path, no, MISSING_PERMISSIONS, f"job `{name}` has no `permissions:` and the workflow has none: the token gets the repository default"))
     return sorted(set(out))
 
 

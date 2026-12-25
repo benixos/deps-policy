@@ -28,9 +28,9 @@ SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 GOOD = f"""\
 name: ci
 on:
-  pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -84,7 +84,7 @@ class Control(unittest.TestCase):
 
 class PullRequestTarget(unittest.TestCase):
     def test_every_spelling_of_the_trigger_fails(self) -> None:
-        on = "on:\n  pull_request:\n  push:\n    branches: [main]\n"
+        on = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
         for label, new in {
             "mapping key": "on:\n  pull_request_target:\n    types: [opened]\n",
             "scalar": "on: pull_request_target\n",
@@ -96,7 +96,8 @@ class PullRequestTarget(unittest.TestCase):
             "quoted key": '"on":\n  pull_request_target:\n',
         }.items():
             with self.subTest(label):
-                self.assertEqual(rules(sub(on, new)), [wh.PULL_REQUEST_TARGET])
+                # The release job's `contents: write` is refused too: a workflow fork code can trigger has no release job.
+                self.assertEqual(rules(sub(on, new)), [wh.PULL_REQUEST_TARGET, wh.WRITE_PERMISSION])
 
     def test_the_words_elsewhere_are_not_a_trigger(self) -> None:
         for label, text in {
@@ -105,7 +106,7 @@ class PullRequestTarget(unittest.TestCase):
             "a step name": sub("name: Gate", "name: no pull_request_target here"),
             "an if": sub("      - name: Gate", "      - if: github.event_name != 'pull_request_target'\n        name: Gate"),
             "a script": step("echo pull_request_target"),
-            "a longer name": sub("  pull_request:\n", "  pull_request_target_foo:\n"),
+            "a longer name": sub("  workflow_dispatch:\n", "  pull_request_target_foo:\n"),
         }.items():
             with self.subTest(label):
                 self.assertNotIn(wh.PULL_REQUEST_TARGET, rules(text))
@@ -152,7 +153,8 @@ class WritePermission(unittest.TestCase):
             "read": GOOD,
             "read-all": sub("permissions:\n  contents: read\n", "permissions: read-all\n"),
             "empty": sub("permissions:\n  contents: read\n", "permissions: {}\n"),
-            "other write scopes are out of scope": sub("contents: read", "contents: read\n  id-token: write\n  packages: write"),
+            "no scope": sub("contents: read", "contents: none"),
+            "a write word that is not a value": sub("contents: read", "contents: read\n  actions: read-write"),
             "text in a script": step("echo 'contents: write'"),
             "text in a block scalar that is not a script": sub("        with:\n", "        with:\n          note: |\n            contents: write\n            permissions: write-all\n"),
             "write after the block ended": sub("      - run: make publish", "      - run: make publish\n        env:\n          contents: write"),
@@ -321,7 +323,228 @@ class FailClosed(unittest.TestCase):
 
     def test_the_forms_it_does_read_are_not(self) -> None:
         self.assertEqual(wh.scan_text(sub("permissions:\n  contents: read\n", "permissions: read-all\n")), [])
-        self.assertEqual(wh.scan_text("---\non: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: make\n"), [])
+        self.assertEqual(wh.scan_text("---\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: make\n"), [])
+
+
+class WriteScopes(unittest.TestCase):
+    def test_every_token_scope_is_refused_outside_a_release_job(self) -> None:
+        for scope in wh.TOKEN_SCOPES:
+            with self.subTest(scope=scope):
+                self.assertEqual(rules(sub("contents: read", f"contents: read\n  {scope}: write")), [wh.WRITE_PERMISSION])
+                job = sub("  test:\n    runs-on", f"  test:\n    permissions:\n      {scope}: write\n    runs-on")
+                self.assertEqual(rules(job), [wh.WRITE_PERMISSION])
+                self.assertEqual(rules(sub("contents: read", "contents: read") + ""), [])
+                rel = sub("      contents: write\n", f"      {scope}: write\n")
+                self.assertEqual(wh.scan_text(rel), [], "a release job may hold the scope")
+
+    def test_the_scope_list_is_the_documented_fourteen(self) -> None:
+        self.assertEqual(len(wh.TOKEN_SCOPES), 14)
+        self.assertEqual(len(set(wh.TOKEN_SCOPES)), 14)
+
+    def test_the_value_is_read_case_insensitively(self) -> None:
+        for label, text in {
+            "contents WRITE": sub("contents: read", "contents: WRITE"),
+            "contents Write quoted": sub("contents: read", 'contents: "Write"'),
+            "write-all upper": sub("permissions:\n  contents: read\n", "permissions: WRITE-ALL\n"),
+            "flow WRITE": sub("permissions:\n  contents: read\n", "permissions: { packages: WRITE }\n"),
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(rules(text), [wh.WRITE_PERMISSION])
+
+    def test_a_flow_mapping_names_every_scope_it_grants(self) -> None:
+        found = wh.scan_text(sub("permissions:\n  contents: read\n", "permissions: { contents: read, packages: write, id-token: write }\n"))
+        self.assertEqual(sorted(f.message.split("`")[1] for f in found), ["id-token: write", "packages: write"])
+
+
+class ReleaseExemptionNeedsATrustedTrigger(unittest.TestCase):
+    def on(self, block: str) -> str:
+        return sub("on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", block)
+
+    def test_a_release_job_in_a_workflow_anyone_can_trigger_is_refused(self) -> None:
+        for trigger in ["pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "issues",
+                        "discussion", "discussion_comment", "fork", "workflow_run", "pull_request_target"]:
+            with self.subTest(trigger):
+                text = self.on(f"on:\n  push:\n  {trigger}:\n")
+                self.assertIn(wh.WRITE_PERMISSION, rules(text))
+        text = self.on("on: [push, pull_request]\n")
+        self.assertEqual(rules(text), [wh.WRITE_PERMISSION])
+
+    def test_the_reviewers_exploit_a_release_named_pr_job(self) -> None:
+        text = sub("  release:\n", "  release-pr-tests:\n").replace("on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", "on: pull_request\n")
+        (f,) = wh.scan_text(text)
+        self.assertEqual(f.rule, wh.WRITE_PERMISSION)
+        self.assertIn("release-pr-tests", f.message)
+
+    def test_trusted_triggers_keep_the_exemption(self) -> None:
+        for block in ["on: push\n", "on: [push, workflow_dispatch]\n", "on:\n  release:\n    types: [published]\n", "on:\n  push:\n    tags: ['v*']\n",
+                      "on:\n  schedule:\n    - cron: '1 2 * * 1'\n", "on: workflow_call\n"]:
+            with self.subTest(block):
+                self.assertEqual(wh.scan_text(self.on(block)), [])
+
+    def test_a_trigger_word_in_a_longer_name_is_not_a_trigger(self) -> None:
+        self.assertEqual(wh.scan_text(self.on("on:\n  push:\n    branches: [issues-fix, pull_requests]\n")), [])
+
+    def test_the_trigger_is_judged_wherever_the_on_section_is(self) -> None:
+        # `on:` after `jobs:` (legal YAML) still counts.
+        head, _, tail = GOOD.partition("jobs:\n")
+        on_block = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
+        moved = head.replace(on_block, "") + "jobs:\n" + tail + "on: pull_request\n"
+        self.assertIn(wh.WRITE_PERMISSION, rules(moved))
+
+
+class MissingPermissions(unittest.TestCase):
+    NO_TOP = "permissions:\n  contents: read\njobs:"
+
+    def test_a_job_with_no_permissions_in_a_workflow_with_none_fails(self) -> None:
+        (f,) = wh.scan_text(sub(self.NO_TOP, "jobs:"))
+        self.assertEqual((f.rule, f.line), (wh.MISSING_PERMISSIONS, 7))
+        self.assertIn("job `test`", f.message)
+
+    def test_every_such_job_is_named(self) -> None:
+        text = sub(self.NO_TOP, "jobs:").replace("      contents: write\n", "      contents: read\n").replace("  release:\n    permissions:\n      contents: read\n", "  release:\n")
+        self.assertEqual(sorted(f.message.split("`")[1] for f in wh.scan_text(text)), ["release", "test"])
+
+    def test_controls(self) -> None:
+        self.assertEqual(wh.scan_text(GOOD), [])  # a workflow-level block covers every job
+        self.assertEqual(wh.scan_text(sub("permissions:\n  contents: read\n", "permissions: {}\n")), [])
+        self.assertEqual(wh.scan_text(sub("permissions:\n  contents: read\n", "permissions: read-all\n")), [])
+        both = sub(self.NO_TOP, "jobs:").replace("  test:\n    runs-on", "  test:\n    permissions: {}\n    runs-on")
+        self.assertEqual(wh.scan_text(both), [], "every job has its own block")
+        self.assertEqual(wh.scan_text("on: push\n"), [], "no jobs, nothing to say")
+
+
+class SwallowedByTheStep(unittest.TestCase):
+    def test_continue_on_error_true_fails(self) -> None:
+        for label, line in {"plain": "continue-on-error: true", "quoted": 'continue-on-error: "true"', "upper": "continue-on-error: True", "comment": "continue-on-error: true # flaky"}.items():
+            with self.subTest(label):
+                text = sub("      - name: Gate\n", f"      - {line}\n        name: Gate\n")
+                self.assertEqual(rules(text), [wh.SWALLOWED_FAILURE])
+
+    def test_continue_on_error_false_or_an_expression_passes(self) -> None:
+        for line in ["continue-on-error: false", "continue-on-error: ${{ matrix.experimental }}"]:
+            with self.subTest(line):
+                self.assertEqual(wh.scan_text(sub("      - name: Gate\n", f"      - {line}\n        name: Gate\n")), [])
+
+    def test_set_plus_e_fails(self) -> None:
+        for run in ["set +e\nmake test", "set +eu\nmake", "set +o errexit\nmake", "set -x +e\nmake", "make; set +e"]:
+            with self.subTest(run):
+                self.assertEqual(rules(step(run)), [wh.SWALLOWED_FAILURE])
+
+    def test_other_set_forms_pass(self) -> None:
+        for run in ["set -eu\nmake", "set -euo pipefail\nmake", "set +x\nmake", "set -o pipefail\nmake", "# set +e", "echo set+e", "reset +e"]:
+            with self.subTest(run):
+                self.assertEqual(wh.scan_text(step(run)), [])
+
+    def test_the_trailing_forms_of_or_colon(self) -> None:
+        for label, run in {"semicolon": "make || :;", "paren": "(make || :)", "brace": "{ make || :; }", "ampersand": "make || : &", "pipe": "make || : | cat", "end": "make ||:"}.items():
+            with self.subTest(label):
+                self.assertEqual(rules(step(run)), [wh.SWALLOWED_FAILURE])
+        for run in ["make || :x", "make || :-", "make || ::"]:
+            with self.subTest(run):
+                self.assertEqual(wh.scan_text(step(run)), [])
+
+
+class FlowStyleAndAliases(unittest.TestCase):
+    """A form this scan does not read must be a finding, never a pass (the review's fail-open cases)."""
+
+    def test_flow_style_steps_jobs_and_items_are_refused(self) -> None:
+        sha = SHA
+        wf = "on: push\npermissions: {}\njobs:\n"
+        for label, text in {
+            "a flow step": wf + "  a:\n    runs-on: x\n    steps:\n      - {uses: some/action@main}\n",
+            "a flow step with a pinned uses": wf + f"  a:\n    runs-on: x\n    steps:\n      - {{uses: actions/checkout@{sha}}}\n",
+            "a flow step list": wf + "  a:\n    runs-on: x\n    steps: [{uses: some/action@main}]\n",
+            "a flow step list over lines": wf + "  a:\n    runs-on: x\n    steps: [\n      {uses: some/action@main}]\n",
+            "a flow job": wf + "  a: {runs-on: x, steps: [{uses: some/action@main}]}\n",
+            "a flow job after a block job": wf + "  b:\n    runs-on: x\n  a: {runs-on: x}\n",
+            "a sequence as a step": wf + "  a:\n    runs-on: x\n    steps:\n      - [uses, some/action@main]\n",
+            "a flow step after a block step": wf + "  a:\n    runs-on: x\n    steps:\n      - run: make\n      - {run: 'make || true'}\n",
+            "steps at the key's own indent": wf + "  a:\n    runs-on: x\n    steps:\n    - {uses: some/action@main}\n",
+            "an alias as the steps": wf + "  a:\n    runs-on: x\n    steps: *s\n",
+        }.items():
+            with self.subTest(label):
+                self.assertIn(wh.UNPARSED, rules(text), label)
+
+    def test_flow_values_that_are_not_steps_or_jobs_pass(self) -> None:
+        wf = "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n"
+        for label, tail in {
+            "a flow mapping in with": f"    steps:\n      - uses: actions/checkout@{SHA}\n        with: {{persist-credentials: false}}\n",
+            "a flow list in with": f"    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          paths: [a, b]\n",
+            "a flow env": "    steps:\n      - run: make\n        env: {A: b}\n",
+            "a matrix of flow items": "    strategy:\n      matrix:\n        include:\n          - {os: a}\n    steps:\n      - run: make\n",
+            "a nested list that is not the steps": "    steps:\n      - run: make\n        with:\n          items:\n            - [a]\n",
+            "flow runs-on": "    steps:\n      - run: make\n",
+            "a flow item in a list after the steps ended": "    steps:\n      - run: make\n    needs:\n      - [a, b]\n",
+            "a flow item in a list of the next job": "    steps:\n      - run: make\n  b:\n    runs-on: x\n    needs:\n      - [a]\n    steps:\n      - run: make\n",
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(wh.scan_text(wf + tail), [], label)
+        self.assertEqual(wh.scan_text(wf.replace("runs-on: x", "runs-on: [self-hosted, linux]") + "    steps:\n      - run: make\n"), [])
+
+    def test_aliases_and_merge_keys_are_refused(self) -> None:
+        wf = "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n"
+        for label, text in {
+            "the reviewer's run alias": wf + '    env: {R: &r "make || true"}\n    steps:\n      - run: *r\n',
+            "a run alias, block": wf + "    steps:\n      - run: *r\n",
+            "a uses alias": wf + "    steps:\n      - uses: *u\n",
+            "a contents alias": sub("contents: read", "contents: *w"),
+            "a flow merge key with an alias": sub("permissions:\n  contents: read\n", "permissions: {<<: *p}\n"),
+            "a block merge key": wf + "    steps:\n      - <<: *step\n",
+            "a merge key with no alias": wf + "    env:\n      <<: {A: b}\n    steps:\n      - run: make\n",
+            "an alias in a flow list": wf + "    steps:\n      - run: make\n        with: [*a]\n",
+            "a secrets alias": wf.replace("a:\n    runs-on: x", "a:\n    uses: o/r/.github/workflows/x.yml@" + SHA + "\n    secrets: *s"),
+        }.items():
+            with self.subTest(label):
+                self.assertIn(wh.UNPARSED, rules(text), label)
+
+    def test_a_star_that_is_not_an_alias_passes(self) -> None:
+        wf = "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n"
+        for label, tail in {
+            "a quoted star": "      - run: echo \"*r\"\n",
+            "a quoted star after a space": "      - name: \"see *notes\"\n        run: make\n",
+            "a single-quoted star after a space": "      - name: 'a *b'\n        run: make\n",
+            "a glob in quotes": "      - run: make\n        with:\n          paths: ['**/*.rs', '*.md']\n",
+            "a glob in a script": "      - run: |\n          ls *.rs\n          echo $(( 2 * 3 ))\n",
+            "a name with a star and a space": "      - name: a * b\n        run: make\n",
+            "a star after a word": "      - name: a*b\n        run: make\n",
+            "an expression": "      - run: make\n        if: ${{ github.ref == 'refs/heads/*' }}\n",
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(wh.scan_text(wf + tail), [], label)
+
+
+class Boundaries(unittest.TestCase):
+    """The edges the first review found by hand: each of these is one character away from a pass."""
+
+    def test_the_owner_and_name_are_required_in_a_pinned_uses(self) -> None:
+        for label, ref in {
+            "an empty owner and name": f"@{SHA}",
+            "no owner": f"checkout@{SHA}",
+            "an empty owner": f"/checkout@{SHA}",
+            "an empty name": f"actions/@{SHA}",
+            "a space in the name": f"actions/check out@{SHA}",
+            "two refs": f"actions/checkout@{SHA}@{SHA}",
+            "trailing text": f"actions/checkout@{SHA} extra",
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(rules(sub(f"actions/checkout@{SHA} # v7.0.1", ref)), [wh.UNPINNED_ACTION])
+
+    def test_a_local_action_stays_inside_the_repository(self) -> None:
+        for label, ref in {
+            "a parent directory": "../x",
+            "a parent after a dot": "./../x",
+            "a parent in the middle": "./a/../../x",
+            "a parent at the end": "./a/..",
+            "an absolute path": "/x",
+            "a local path with a ref": "./x@v1",
+            "a local path with a space": "./x y",
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(rules(sub(f"actions/checkout@{SHA} # v7.0.1", ref)), [wh.UNPINNED_ACTION])
+        for ref in ["./x", "./.github/actions/setup", "./a.b/c..d", "./"]:
+            with self.subTest(ref):
+                self.assertEqual(wh.scan_text(sub(f"actions/checkout@{SHA} # v7.0.1", ref)), [])
+
 
 
 class Repository(unittest.TestCase):
@@ -363,6 +586,15 @@ class Repository(unittest.TestCase):
         self.put("huge.yml", b"# " + b"x" * wh.MAX_BYTES + b"\n")
         self.put("ok.yml", GOOD)
         self.assertEqual(self.found(), [(".github/workflows/huge.yml", wh.UNREADABLE), (".github/workflows/latin.yml", wh.UNREADABLE)])
+
+    def test_the_size_limit_is_inclusive(self) -> None:
+        pad = lambda n: GOOD.encode() + b"# " + b"x" * (n - len(GOOD.encode()) - 3) + b"\n"  # noqa: E731
+        exactly, over = pad(wh.MAX_BYTES), pad(wh.MAX_BYTES + 1)
+        self.assertEqual((len(exactly), len(over)), (wh.MAX_BYTES, wh.MAX_BYTES + 1))
+        self.put("exact.yml", exactly)
+        self.assertEqual(self.found(), [])
+        self.put("over.yml", over)
+        self.assertEqual(self.found(), [(".github/workflows/over.yml", wh.UNREADABLE)])
 
     def test_a_utf8_byte_order_mark_is_read_through(self) -> None:
         self.put("bom.yml", b"\xef\xbb\xbf" + GOOD.encode())
@@ -442,7 +674,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(self.run_cli("--repo", str(good), "--repo", str(self.base / "missing")).returncode, wh.EXIT_ERROR)
 
     def test_the_default_repository_is_the_working_directory(self) -> None:
-        bad = self.repo("bad", sub("on:\n  pull_request:\n  push:\n    branches: [main]\n", "on: pull_request_target\n"))
+        bad = self.repo("bad", sub("on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", "on: pull_request_target\n"))
         self.assertEqual(self.run_cli(cwd=bad).returncode, wh.EXIT_VIOLATIONS)
         self.assertEqual(self.run_cli(cwd=self.repo("good", GOOD)).returncode, wh.EXIT_OK)
 
