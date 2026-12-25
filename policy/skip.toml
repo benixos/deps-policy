@@ -133,3 +133,200 @@ name = "hashbrown"
 version = "0.12.3"
 reason = "transitive via indexmap 1.9.3 under schemars 0.8.22 (see indexmap), beside 0.17.1 under indexmap 2"
 expires = 2027-03-31
+
+# slash-builder/substrate-kit 02a88b9 (five transitive duplicates, six entries; the sixth finding there is the direct thiserror, not a skip)
+
+[[skip]]
+root = "substrate-kit"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges (thiserror-impl 1.0, tracing-attributes and zerocopy-derive are still on syn 2)"
+expires = 2027-06-30
+
+[[skip]]
+root = "substrate-kit"
+name = "getrandom"
+version = "0.2.17"
+reason = "R25: getrandom exempt until upstream converges (ring 0.17.14 under rustls and jsonwebtoken, rand_core 0.6 under rand 0.8 and oauth2 4 pin 0.2, beside 0.4.3)"
+expires = 2027-06-30
+
+[[skip]]
+root = "substrate-kit"
+name = "base64"
+version = "0.13.1"
+reason = "transitive via oauth2 4.4.2 under slashbuilder-identity-kit 0.2.0; leaves when substrate-kit moves to identity-kit 0.3 (no oauth2)"
+expires = 2027-03-31
+
+[[skip]]
+root = "substrate-kit"
+name = "base64"
+version = "0.22.1"
+reason = "transitive via bollard 0.17.1, jsonwebtoken 9.3.1 and reqwest 0.12.28 (the last two under slashbuilder-identity-kit 0.2.0), beside 0.23.1"
+expires = 2027-03-31
+
+[[skip]]
+root = "substrate-kit"
+name = "http"
+version = "0.2.12"
+reason = "transitive via oauth2 4.4.2 under slashbuilder-identity-kit 0.2.0, beside http 1.5.0; leaves when substrate-kit moves to identity-kit 0.3 (no oauth2)"
+expires = 2027-03-31
+
+[[skip]]
+root = "substrate-kit"
+name = "thiserror-impl"
+version = "1.0.69"
+reason = "proc-macro of thiserror 1.0.69, which bollard 0.17.1 and oauth2 4.4.2 (under identity-kit 0.2.0) still use; the direct thiserror 2 duplicate is not skipped"
+expires = 2027-03-31
+
+# slash-builder/fabric-kit f25a3be (five transitive duplicates; the other two findings there are direct duplicates, thiserror and webpki-roots, not skips)
+
+[[skip]]
+root = "fabric-kit"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges (curve25519-dalek-derive 0.1, prost-derive 0.13, thiserror-impl 1.0 and zeroize_derive 1.5 are still on syn 2)"
+expires = 2027-06-30
+
+[[skip]]
+root = "fabric-kit"
+name = "getrandom"
+version = "0.2.17"
+reason = "R25: getrandom exempt until upstream converges (ring 0.17.14, under rustls and rustls-webpki, pins 0.2, beside 0.4.4)"
+expires = 2027-06-30
+
+[[skip]]
+root = "fabric-kit"
+name = "itertools"
+version = "0.13.0"
+reason = "dev-dependency only: transitive via redis 0.27.6 (the integration-test client), beside 0.14.0"
+expires = 2027-03-31
+
+[[skip]]
+root = "fabric-kit"
+name = "socket2"
+version = "0.5.10"
+reason = "dev-dependency only: transitive via redis 0.27.6 (the integration-test client), beside 0.6.7"
+expires = 2027-03-31
+
+[[skip]]
+root = "fabric-kit"
+name = "thiserror-impl"
+version = "1.0.69"
+reason = "proc-macro of thiserror 1.0.69, which slashbuilder-message-kit 0.3.0 still requires; the direct thiserror 2 duplicate is not skipped"
+expires = 2027-03-31
+
+# slash-builder/inference-kit cfc3c4b (ten transitive duplicates, none of them the direct thiserror; that one is not a skip here)
+
+[[skip]]
+root = "inference-kit"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges (darling_core 0.20, derive_builder_core 0.20, mockall_derive 0.12, monostate-impl and thiserror-impl 1.0 are still on syn 2)"
+expires = 2027-06-30
+
+[[skip]]
+root = "inference-kit"
+name = "getrandom"
+version = "0.2.17"
+reason = "R25: getrandom exempt until upstream converges (ring 0.17.14, under rustls and rustls-webpki, pins 0.2)"
+expires = 2027-06-30
+
+[[skip]]
+root = "inference-kit"
+name = "getrandom"
+version = "0.3.4"
+reason = "R25: getrandom exempt until upstream converges (rand_core 0.9.5 under rand 0.9, and tokenizers 0.23.2), beside 0.4.4"
+expires = 2027-06-30
+
+[[skip]]
+root = "inference-kit"
+name = "base64"
+version = "0.13.1"
+reason = "transitive via spm_precompiled 0.1.4 under tokenizers 0.23.2, beside 0.22.1 and 0.23.1"
+expires = 2027-03-31
+
+[[skip]]
+root = "inference-kit"
+name = "base64"
+version = "0.22.1"
+reason = "transitive via reqwest 0.12.28 and, in dev scope, wiremock 0.6.5, beside 0.23.1"
+expires = 2027-03-31
+
+[[skip]]
+root = "inference-kit"
+name = "bitflags"
+version = "1.3.2"
+reason = "transitive via png 0.17.16 (an optional direct dependency of inference-kit), beside bitflags 2.13.2 under everything else"
+expires = 2027-03-31
+
+[[skip]]
+root = "inference-kit"
+name = "fancy-regex"
+version = "0.17.0"
+reason = "transitive via tokenizers 0.23.2, beside 0.19.2 via candle-transformers 0.11.1; both versions are ruled in native.toml"
+expires = 2027-03-31
+
+[[skip]]
+root = "inference-kit"
+name = "hashbrown"
+version = "0.16.1"
+reason = "transitive via safetensors 0.8.0 under candle-core and candle-nn, beside 0.17.2"
+expires = 2027-03-31
+
+[[skip]]
+root = "inference-kit"
+name = "miniz_oxide"
+version = "0.8.9"
+reason = "transitive via png 0.17.16 (an optional direct dependency of inference-kit), beside 0.9.1 under everything else"
+expires = 2027-03-31
+
+[[skip]]
+root = "inference-kit"
+name = "thiserror-impl"
+version = "1.0.69"
+reason = "proc-macro of thiserror 1.0.69, which gemm-common 0.19.0 pulls in through sysctl 0.6.0 (candle feature); the direct thiserror 2 duplicate is not skipped"
+expires = 2027-03-31
+
+# slash-builder/storage-kit 15b9f61 (six transitive duplicates that stay after the aws-sdk-s3 lock bump; the other findings there are not skips)
+
+[[skip]]
+root = "storage-kit"
+name = "syn"
+version = "2.0.119"
+reason = "R25: syn 2/3 exempt until upstream converges (curve25519-dalek-derive 0.1, thiserror-impl 1.0, tracing-attributes and zeroize_derive 1.5 are still on syn 2)"
+expires = 2027-06-30
+
+[[skip]]
+root = "storage-kit"
+name = "http"
+version = "0.2.12"
+reason = "transitive via the AWS SDK for S3 stack (aws-runtime, aws-smithy-runtime-api and the crates under them), which is still on http 0.2, beside http 1.5.0"
+expires = 2027-03-31
+
+[[skip]]
+root = "storage-kit"
+name = "http-body"
+version = "0.4.6"
+reason = "transitive via the AWS SDK for S3 stack (aws-runtime, aws-smithy-types), which is still on http-body 0.4, beside 1.1.0"
+expires = 2027-03-31
+
+[[skip]]
+root = "storage-kit"
+name = "digest"
+version = "0.10.7"
+reason = "RustCrypto 0.10 traits under the AWS SDK for S3 stack (crc-fast, hmac, md-5, sha1 and sha2 today; crc-fast alone after the aws-sdk-s3 bump), beside digest 0.11.3"
+expires = 2027-03-31
+
+[[skip]]
+root = "storage-kit"
+name = "crypto-common"
+version = "0.1.7"
+reason = "RustCrypto 0.10 family (see digest): 0.1.7 is reached only through digest 0.10.7, beside 0.2.2"
+expires = 2027-03-31
+
+[[skip]]
+root = "storage-kit"
+name = "thiserror-impl"
+version = "1.0.69"
+reason = "proc-macro of thiserror 1.0.69, which the dev-dependency slashbuilder-spec-kit 0.1.1 still requires; the direct thiserror 2 duplicate is not skipped"
+expires = 2027-03-31
