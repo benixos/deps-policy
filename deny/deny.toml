@@ -22,6 +22,7 @@ highlight = "all"
 # DEP-1 default deny: only these crates (name@exact-version) may appear.
 # Checksums and per-artifact scoping are enforced by the checker, not by cargo-deny.
 allow = [
+    { crate = "aios-wire", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-executor", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benix-host", reason = "T0 first-party (CODEOWNERS)" },
@@ -45,6 +46,7 @@ allow = [
     { crate = "benixos-venue-exporter", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "benixos-venue-wire", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "casement-appserver-link", reason = "T0 first-party (CODEOWNERS)" },
+    { crate = "hearth-frame", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "hearth-provider", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "slashbuilder-errand-kit", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "slashbuilder-fabric-kit", reason = "T0 first-party (CODEOWNERS)" },

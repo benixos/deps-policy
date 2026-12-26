@@ -50,6 +50,8 @@ first_party = [
     { name = "casement-appserver-link", path = "hearth/crates/casement-appserver-link" },
     { name = "benixos-venue-exporter", path = "hearth/crates/venue-exporter" },
     { name = "benixos-venue-wire", path = "hearth/crates/venue-wire" },
+    { name = "hearth-frame", path = "hearth/crates/hearth-frame" },
+    { name = "aios-wire", path = "hearth/crates/aios-wire" },
     { name = "hearth-provider", path = "hearth/crates/hearth-provider" },
 ]
 
