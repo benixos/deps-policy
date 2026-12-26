@@ -36,6 +36,7 @@ note = "benixos/benixos#72 (0.2 row 11 privileged helper); 22 on x86_64 Linux/ma
 id = "benix-steward"
 root = "benixos"
 package = "benix-steward"
+privileged = true
 baseline = 51
 ceiling = 51
 ruled_by = "DJ (delegated), 2026-12-25: assumption for DJ review"
