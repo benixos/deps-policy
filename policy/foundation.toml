@@ -34,6 +34,7 @@ name = "aead"
 version = "0.6.1"
 checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
 scopes = ["runtime"]
+allowed_features = ["alloc"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -206,6 +207,7 @@ name = "arrayvec"
 version = "0.7.9"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (inference-kit)"
 owner = "security-engineer"
 
@@ -693,6 +695,7 @@ version = "1.8.9"
 checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
 scopes = ["runtime"]
 build_script = true
+allowed_features = ["default", "std"]
 reason = "baseline v0 (inference-kit)"
 owner = "security-engineer"
 
@@ -901,6 +904,7 @@ name = "cc"
 version = "1.11.2"
 checksum = "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45"
 scopes = ["build"]
+allowed_features = []
 reason = "baseline v0 (identity-kit, storage-kit, substrate-kit)"
 owner = "security-engineer"
 
@@ -974,6 +978,7 @@ name = "chacha20"
 version = "0.10.2"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 scopes = ["runtime"]
+allowed_features = ["cipher", "xchacha", "zeroize"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -998,6 +1003,7 @@ name = "chacha20poly1305"
 version = "0.11.0"
 checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
 scopes = ["runtime"]
+allowed_features = ["alloc", "zeroize"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -1038,6 +1044,7 @@ name = "cipher"
 version = "0.5.2"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 scopes = ["runtime"]
+allowed_features = ["block-buffer", "stream-wrapper"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -1110,6 +1117,7 @@ name = "cmov"
 version = "0.5.4"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -1159,6 +1167,7 @@ version = "0.6.2"
 checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
 scopes = ["runtime"]
 build_script = true
+allowed_features = ["std"]
 reason = "baseline v0 (inference-kit)"
 owner = "security-engineer"
 
@@ -1305,6 +1314,7 @@ name = "ctutils"
 version = "0.4.9"
 checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -1446,7 +1456,7 @@ name = "digest"
 version = "0.11.3"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 scopes = ["runtime"]
-allowed_features = ["block-api", "default"]
+allowed_features = ["block-api", "default", "mac"]
 reason = "baseline v0 (benixos, identity-kit, storage-kit, fabric-kit, errand-kit)"
 owner = "security-engineer"
 
@@ -1686,6 +1696,7 @@ name = "find-msvc-tools"
 version = "0.1.18"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 scopes = ["build"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit, inference-kit)"
 owner = "security-engineer"
 
@@ -1951,6 +1962,7 @@ name = "getrandom"
 version = "0.2.17"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 scopes = ["dev", "runtime"]
+allowed_features = []
 reason = "baseline v0 (identity-kit, storage-kit, fabric-kit, inference-kit, substrate-kit)"
 owner = "security-engineer"
 
@@ -1969,6 +1981,7 @@ version = "0.4.3"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 scopes = ["build", "dev", "runtime"]
 build_script = true
+allowed_features = ["sys_rng"]
 reason = "baseline v0 (benixos, identity-kit, storage-kit, message-kit, errand-kit, substrate-kit)"
 owner = "security-engineer"
 
@@ -2091,6 +2104,7 @@ name = "hkdf"
 version = "0.13.0"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -2107,6 +2121,7 @@ name = "hmac"
 version = "0.13.0"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -2115,6 +2130,7 @@ name = "hpke"
 version = "0.15.3"
 checksum = "3b4701beb608543585b5bfe6bb8e8b3cad9ed9164146917f438d40bd02878b38"
 scopes = ["runtime"]
+allowed_features = ["alloc", "chacha", "getrandom", "hkdfsha2", "x25519"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -2425,6 +2441,7 @@ name = "inout"
 version = "0.2.6"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -3159,6 +3176,7 @@ name = "poly1305"
 version = "0.9.1"
 checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -3401,6 +3419,7 @@ name = "rand_core"
 version = "0.10.1"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 scopes = ["dev", "runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit, storage-kit)"
 owner = "security-engineer"
 
@@ -3681,6 +3700,7 @@ version = "1.0.23"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 scopes = ["proc-macro"]
 build_script = true
+allowed_features = []
 reason = "baseline v0 (benixos, storage-kit, fabric-kit, inference-kit)"
 owner = "security-engineer"
 
@@ -3928,6 +3948,7 @@ name = "shlex"
 version = "2.0.1"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 scopes = ["build"]
+allowed_features = ["default", "std"]
 reason = "baseline v0 (identity-kit, storage-kit, fabric-kit, inference-kit, substrate-kit)"
 owner = "security-engineer"
 
@@ -4162,7 +4183,7 @@ name = "syn"
 version = "2.0.119"
 checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
 scopes = ["build"]
-allowed_features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit-mut"]
+allowed_features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"]
 reason = "baseline v0 (benixos, identity-kit, storage-kit, message-kit, fabric-kit, errand-kit, inference-kit, substrate-kit)"
 owner = "security-engineer"
 
@@ -4737,6 +4758,7 @@ name = "universal-hash"
 version = "0.6.1"
 checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
 scopes = ["runtime"]
+allowed_features = []
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -4922,6 +4944,7 @@ name = "x25519-dalek"
 version = "3.0.0"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 scopes = ["runtime"]
+allowed_features = ["static_secrets", "zeroize"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -5024,7 +5047,7 @@ name = "zeroize"
 version = "1.9.2"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 scopes = ["dev", "runtime"]
-allowed_features = []
+allowed_features = ["alloc", "default", "derive", "zeroize_derive"]
 reason = "post-B4 baseline (benixos 3e81c1f, ed25519-dalek 3; DJ 2026-12-18)"
 owner = "security-engineer"
 
@@ -5033,6 +5056,7 @@ name = "zeroize_derive"
 version = "1.5.0"
 checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
 scopes = ["proc-macro"]
+allowed_features = []
 reason = "baseline v0 (storage-kit, fabric-kit, inference-kit)"
 owner = "security-engineer"
 
