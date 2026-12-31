@@ -50,6 +50,7 @@ allow = [
     { crate = "slashbuilder-message-kit", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "slashbuilder-storage-kit", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "slashbuilder-substrate-kit", reason = "T0 first-party (CODEOWNERS)" },
+    { crate = "venue-agent", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "venue-ctl", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "venue-keepalive", reason = "T0 first-party (CODEOWNERS)" },
     { crate = "venue-native", reason = "T0 first-party (CODEOWNERS)" },
