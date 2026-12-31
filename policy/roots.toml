@@ -28,6 +28,7 @@ first_party = [
     { name = "libroot", path = "crates/libroot" },
     { name = "message-kit", path = "crates/message-kit" },
     { name = "message-kit-testkit", path = "crates/message-kit-testkit" },
+    { name = "storage-service", path = "crates/storage-service" },
     { name = "venue-agent", path = "crates/venue-agent" },
     { name = "venue-ctl", path = "crates/venue-ctl" },
     { name = "venue-keepalive", path = "crates/venue-keepalive" },
