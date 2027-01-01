@@ -33,7 +33,7 @@ owner = "security-engineer"
 name = "aead"
 version = "0.6.1"
 checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -973,7 +973,7 @@ owner = "security-engineer"
 name = "chacha20"
 version = "0.10.2"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -997,7 +997,7 @@ owner = "security-engineer"
 name = "chacha20poly1305"
 version = "0.11.0"
 checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -1037,7 +1037,7 @@ owner = "security-engineer"
 name = "cipher"
 version = "0.5.2"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -2106,7 +2106,7 @@ owner = "security-engineer"
 name = "hmac"
 version = "0.13.0"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -2424,7 +2424,7 @@ owner = "security-engineer"
 name = "inout"
 version = "0.2.6"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -3158,7 +3158,7 @@ owner = "security-engineer"
 name = "poly1305"
 version = "0.9.1"
 checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -4051,6 +4051,15 @@ reason = "baseline v0 (fabric-kit, inference-kit)"
 owner = "security-engineer"
 
 [[crate]]
+name = "snow"
+version = "0.10.3"
+checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
+scopes = ["dev", "runtime"]
+build_script = true
+reason = "Noise XX handshake state machine for message-kit/channel (default-features = false with RustCrypto CryptoResolver; DJ 2026-12-27 G2 ruling)"
+owner = "security-engineer"
+
+[[crate]]
 name = "socket-pktinfo"
 version = "0.4.1"
 checksum = "612942246d0cc239cfd83af1dfd39be47f649208a3524e5e9da651910128e0ac"
@@ -4736,7 +4745,7 @@ owner = "security-engineer"
 name = "universal-hash"
 version = "0.6.1"
 checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
@@ -4921,7 +4930,7 @@ owner = "security-engineer"
 name = "x25519-dalek"
 version = "3.0.0"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
-scopes = ["runtime"]
+scopes = ["dev", "runtime"]
 reason = "baseline v0 (fabric-kit)"
 owner = "security-engineer"
 
