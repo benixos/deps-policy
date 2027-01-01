@@ -67,6 +67,91 @@ ceiling = 50
 note = "benixos 3e81c1f; 50 on all four targets (ratcheted down from 107 after #62 bollard -> ureq and #69 sha2 0.11 unification). Holds the Docker socket."
 
 [[artifact]]
+id = "libroot"
+root = "benixos"
+package = "libroot"
+baseline = 15
+ceiling = 15
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 15 on aarch64 Linux/macOS, 14 on x86_64 Linux/macOS (default features; pure shared vocabulary crate)."
+
+[[artifact]]
+id = "benix-spawn"
+root = "benixos"
+package = "benix-spawn"
+baseline = 1
+ceiling = 1
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 1 (libc) on all four targets; the sole crate in the workspace with audited unsafe."
+
+[[artifact]]
+id = "benix-native"
+root = "benixos"
+package = "benix-native"
+baseline = 9
+ceiling = 9
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 9 on all four targets (default features; native process executor)."
+
+[[artifact]]
+id = "benixos-message-kit"
+root = "benixos"
+package = "message-kit"
+baseline = 0
+ceiling = 0
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 0 third-party crates on all four targets at default features (service/9P/Hearth wire/ctl)."
+
+[[artifact]]
+id = "benixos-message-kit-relay"
+root = "benixos"
+package = "message-kit"
+no_default_features = true
+features = ["relay"]
+baseline = 21
+ceiling = 21
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 21 on x86_64 Linux/macOS, 17 on aarch64 Linux/macOS (cert + ed25519-dalek + sha2; zero snow/AEAD)."
+
+[[artifact]]
+id = "benixos-message-kit-remote"
+root = "benixos"
+package = "message-kit"
+no_default_features = true
+features = ["remote"]
+baseline = 35
+ceiling = 35
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 35 on x86_64 Linux/macOS, 30 on aarch64 Linux/macOS (relay + Noise XX channel + sealed remote stream)."
+
+[[artifact]]
+id = "benix-relay"
+root = "benixos"
+package = "benix-relay"
+baseline = 25
+ceiling = 25
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 25 on x86_64 Linux/macOS, 20 on aarch64 Linux/macOS (blind relay hub/edge binary; zero snow/AEAD)."
+
+[[artifact]]
+id = "venue-agent"
+root = "benixos"
+package = "venue-agent"
+baseline = 9
+ceiling = 9
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 9 on all four targets (Venue Kit slice 1)."
+
+[[artifact]]
+id = "storage-service"
+root = "benixos"
+package = "storage-service"
+baseline = 16
+ceiling = 16
+ruled_by = "DJ, 2026-12-30 (W5 re-foundation baselines)"
+note = "benixos #148 (02cdaa6); 16 on all four targets (Storage Kit slice 1; blake3 + sha2)."
+
+[[artifact]]
 id = "identity-kit"
 root = "identity-kit"
 package = "slashbuilder-identity-kit"
